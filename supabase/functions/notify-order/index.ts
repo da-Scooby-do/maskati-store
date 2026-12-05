@@ -33,10 +33,20 @@ function fill(text: string, order: Order, items: Order[], lang: string, status: 
     ? (ar ? `رقم التتبع: ${order.bosta_tracking_number}` : `Tracking number: ${order.bosta_tracking_number}`) +
       `\nhttps://bosta.co/tracking-shipments?shipment-number=${order.bosta_tracking_number}`
     : "";
-  const cashDue = order.payment_method === "cod" && order.payment_status !== "paid" && ["confirmed", "with_courier"].includes(status);
-  const paymentNote = cashDue
-    ? (ar ? `ادفعي ${money(order.total, lang)} كاش للمندوب عند الاستلام.` : `Please pay ${money(order.total, lang)} in cash to the courier.`)
-    : "";
+  // a cash order with a delivery deposit: the deposit first by InstaPay, then the rest to the courier
+  const deposit = Number(order.deposit || 0);
+  const live = ["confirmed", "with_courier"].includes(status);
+  const rest = Math.max(0, Number(order.total) - deposit);
+  let paymentNote = "";
+  if (order.payment_method === "cod" && live) {
+    if (deposit > 0 && order.payment_status !== "paid")
+      paymentNote = ar ? `لتأكيد الطلب ادفعي مصاريف التوصيل ${money(deposit, lang)} بإنستاباي وابعتي إشعار التحويل على واتساب، والباقي ${money(rest, lang)} كاش للمندوب.`
+        : `To confirm the order, pay the ${money(deposit, lang)} delivery fee by InstaPay and send the transfer notification on WhatsApp; the remaining ${money(rest, lang)} is paid in cash to the courier.`;
+    else if (deposit > 0)
+      paymentNote = ar ? `وصلنا تحويل مصاريف التوصيل. ادفعي ${money(rest, lang)} كاش للمندوب عند الاستلام.` : `We received the delivery fee. Please pay ${money(rest, lang)} in cash to the courier.`;
+    else if (order.payment_status !== "paid")
+      paymentNote = ar ? `ادفعي ${money(order.total, lang)} كاش للمندوب عند الاستلام.` : `Please pay ${money(order.total, lang)} in cash to the courier.`;
+  }
   return text
     .replaceAll("{name}", first)
     .replaceAll("{order}", "#" + order.order_number)

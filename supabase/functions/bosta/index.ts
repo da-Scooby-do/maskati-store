@@ -5,6 +5,7 @@
 //   ?action=check        owner: test the saved API key against Bosta (the dashboard's "Test connection")
 //   ?action=sync-areas   owner (or anyone while the area table is empty): cache Bosta's cities and districts
 //   ?action=create       owner: send one order now (the "Send to Bosta" button, also used to retry)
+//   ?action=update       owner: send an edited order's address, phones and amount to collect to its Bosta delivery
 //   ?action=refresh      owner: pull the latest Bosta state for an order
 //   ?action=webhook      Bosta: state changed. We never trust the payload; we re-read the delivery from Bosta.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
@@ -98,6 +99,64 @@ async function applyState(order: Record<string, any>, delivery: Record<string, a
 
 class NotReady extends Error {}
 
+// What the courier collects. Plain cash on delivery: the total, or nothing once the owner marks it paid.
+// Cash on delivery with a delivery deposit: "paid" means the deposit came in, so the courier collects the rest.
+// InstaPay and other prepaid orders: nothing.
+function codDue(order: Record<string, any>) {
+  if (order.payment_method !== "cod") return 0;
+  const total = Number(order.total), deposit = Number(order.deposit || 0);
+  if (order.payment_status !== "paid") return total;
+  return deposit > 0 ? Math.max(0, total - deposit) : 0;
+}
+// plain cash orders go at once; anything with money to pay first waits until it is marked paid
+const readyToSend = (o: Record<string, any>) =>
+  (o.payment_method === "cod" && !Number(o.deposit || 0)) || o.payment_status === "paid";
+
+function paymentNote(order: Record<string, any>, cod: number) {
+  if (order.payment_status !== "paid") return "";
+  if (cod > 0 && Number(order.deposit || 0) > 0) return `تم دفع التوصيل مقدمًا (${Number(order.deposit)} ج.م) - حصّل ${cod} ج.م فقط (Delivery prepaid, collect ${cod} EGP only)`;
+  if (!cod) return `مدفوع مسبقًا${order.payment_method === "instapay" ? " بإنستاباي" : ""} - لا يتم تحصيل أي مبلغ (PAID, do not collect)`;
+  return "";
+}
+
+function dropOff(order: Record<string, any>, district: Record<string, any>, cityFallback?: string) {
+  const parts = (order.address_parts || {}) as Record<string, string>;
+  return {
+    city: district.city_name || cityFallback,
+    districtId: district.district_id,
+    zoneId: district.zone_id || undefined,
+    // the address in parts when the customer gave them: street and area, then building, apartment and landmark in their own fields
+    firstLine: parts.street ? [parts.street, parts.area].filter(Boolean).join("، ") : order.address,
+    ...(parts.building ? { buildingNumber: String(parts.building) } : {}),
+    ...(parts.apartment ? { apartment: String(parts.apartment) } : {}),
+    ...(parts.landmark ? { secondLine: String(parts.landmark) } : {}),
+  };
+}
+const localPhone = (p: string) => String(p || "").replace(/\s+/g, "").replace(/^\+?20/, "0");
+
+// Bosta lets a business edit a delivery until it is delivered or returned (states listed in Bosta's API reference)
+const EDITABLE_STATES = [10, 11, 20, 21, 22, 24, 30, 41, 47];
+
+/** Send the order's current address, phones and amount to collect to its Bosta delivery. */
+async function updateDelivery(order: Record<string, any>) {
+  if (!order.bosta_tracking_number) throw new NotReady("This order isn't with Bosta yet.");
+  if (order.bosta_state && !EDITABLE_STATES.includes(Number(order.bosta_state))) {
+    throw new NotReady(`Bosta no longer accepts changes (${order.bosta_state_label || "state " + order.bosta_state}).`);
+  }
+  const district = order.district_id
+    ? (await db.from("bosta_districts").select("*").eq("district_id", order.district_id).maybeSingle()).data
+    : null;
+  if (!district) throw new NotReady("Choose a Bosta area for this order first.");
+  const phone = localPhone(order.phone), wa = localPhone(order.whatsapp || "");
+  const body = {
+    cod: codDue(order),
+    dropOffAddress: dropOff(order, district),
+    receiver: { phone, ...(wa && wa !== phone && /^01\d{9}$/.test(wa) ? { secondPhone: wa } : {}) },
+  };
+  await bosta(`/deliveries/business/${encodeURIComponent(order.bosta_tracking_number)}`, { method: "PUT", body: JSON.stringify(body) });
+  return { cod: body.cod };
+}
+
 /** Create the Bosta delivery for one order and move it to "with courier". */
 async function createDelivery(order: Record<string, any>) {
   const [{ data: items }, { data: gov }, { data: settings }] = await Promise.all([
@@ -116,12 +175,10 @@ async function createDelivery(order: Record<string, any>) {
   // and is always written in the notes
   const whatsapp = order.whatsapp ? String(order.whatsapp).replace(/\s+/g, "") : "";
   const waPhone = /^\+?20/.test(whatsapp) ? whatsapp.replace(/^\+?20/, "0") : whatsapp;
-  const cod = order.payment_method === "cod" && order.payment_status !== "paid" ? Number(order.total) : 0;
-  // a prepaid order (InstaPay) says so first, so the courier never asks for money
-  const paidNote = !cod && order.payment_status === "paid"
-    ? `مدفوع مسبقًا${order.payment_method === "instapay" ? " بإنستاباي" : ""} - لا يتم تحصيل أي مبلغ (PAID, do not collect)` : "";
+  const cod = codDue(order);
+  // a prepaid order (InstaPay) or a paid delivery deposit says so first, so the courier asks for the right amount
+  const paidNote = paymentNote(order, cod);
   const notes = [paidNote, whatsapp ? `WhatsApp واتساب: ${whatsapp}` : "", order.notes || ""].filter(Boolean).join(" | ").slice(0, 500);
-  const parts = (order.address_parts || {}) as Record<string, string>;
   const payload = {
     type: 10,
     specs: {
@@ -134,16 +191,7 @@ async function createDelivery(order: Record<string, any>) {
     },
     notes: notes || undefined,
     cod,
-    dropOffAddress: {
-      city: district.city_name || gov?.name_en,
-      districtId: district.district_id,
-      zoneId: district.zone_id || undefined,
-      // the address in parts when the customer gave them: street and area, then building, apartment and landmark in their own fields
-      firstLine: parts.street ? [parts.street, parts.area].filter(Boolean).join("، ") : order.address,
-      ...(parts.building ? { buildingNumber: String(parts.building) } : {}),
-      ...(parts.apartment ? { apartment: String(parts.apartment) } : {}),
-      ...(parts.landmark ? { secondLine: String(parts.landmark) } : {}),
-    },
+    dropOffAddress: dropOff(order, district, gov?.name_en) as Record<string, any>,
     receiver: {
       firstName: nameParts[0],
       lastName: nameParts.slice(1).join(" ") || nameParts[0],
@@ -192,7 +240,7 @@ async function dispatchOne(id: string) {
     .or(`bosta_claimed_at.is.null,bosta_claimed_at.lt.${stale}`)
     .select("*").maybeSingle();
   if (!claimed) return { id, skipped: true };
-  if (claimed.payment_method !== "cod" && claimed.payment_status !== "paid") {
+  if (!readyToSend(claimed)) {
     await db.from("orders").update({ bosta_claimed_at: null }).eq("id", id);
     return { id, skipped: "unpaid" };
   }
@@ -299,7 +347,7 @@ Deno.serve(async (req) => {
             .eq("status", "confirmed").is("bosta_tracking_number", null).not("district_id", "is", null)
             .lt("bosta_attempts", MAX_ATTEMPTS)
             .or(`bosta_next_try.is.null,bosta_next_try.lte.${new Date().toISOString()}`)
-            .or("payment_method.eq.cod,payment_status.eq.paid")
+            .or("and(payment_method.eq.cod,deposit.eq.0),payment_status.eq.paid")
             .order("created_at").limit(20);
           ids = (due || []).map((o) => o.id);
         }
@@ -339,6 +387,25 @@ Deno.serve(async (req) => {
         throw e;
       }
       return json({ ok: true });
+    }
+
+    if (action === "update") {
+      // after the owner edits an order (or marks a deposit paid): send the new address, phones and amount to Bosta
+      try {
+        const r = await updateDelivery(order);
+        await db.from("order_status_history").insert({
+          order_id: order.id, status: order.status, email_status: "skipped",
+          note: `Bosta updated: address, phones and amount to collect (${r.cod} EGP)`,
+        });
+        return json({ ok: true, ...r });
+      } catch (e) {
+        const msg = String((e as Error).message || e);
+        await db.from("order_status_history").insert({
+          order_id: order.id, status: order.status, email_status: "skipped",
+          note: `Couldn't update Bosta: ${msg}. Change tracking ${order.bosta_tracking_number} in the Bosta app.`.slice(0, 500),
+        });
+        return json({ ok: false, error: msg });
+      }
     }
 
     if (action === "refresh") {

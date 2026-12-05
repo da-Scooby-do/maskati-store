@@ -16,12 +16,12 @@ import { zoneName } from "@/lib/zones-ar";
 interface District { district_id: string; name_en: string; name_ar: string | null; zone_name: string | null }
 interface Promo { code: string; discount: number; free_shipping: boolean }
 
-function Summary({ zoneId, promo, setPromo }: { zoneId: string; promo: Promo | null; setPromo: (p: Promo | null) => void }) {
-  const { t, L, money, num, cartLines, subtotal, deliveryFeeFor, session } = useShop();
+function Summary({ zoneId, promo, setPromo, payment = "" }: { zoneId: string; promo: Promo | null; setPromo: (p: Promo | null) => void; payment?: string }) {
+  const { t, L, money, num, cartLines, subtotal, cartPieces, deliveryFeeFor, depositOn, session } = useShop();
   const [code, setCode] = useState(promo?.code ?? "");
   const [msg, setMsg] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const ship = zoneId ? deliveryFeeFor(zoneId, subtotal) : null;
+  const ship = zoneId ? deliveryFeeFor(zoneId, subtotal, cartPieces) : null;
   const discount = promo ? Number(promo.discount) : 0;
   const shipFee = ship ? (promo?.free_shipping ? 0 : ship.fee) : 0;
 
@@ -64,15 +64,22 @@ function Summary({ zoneId, promo, setPromo }: { zoneId: string; promo: Promo | n
       <div className="sum-row"><span>{t("subtotal")}</span><span>{money(subtotal)}</span></div>
       {discount > 0 ? <div className="sum-row" style={{ color: "var(--olive-ink)" }}><span>{t("discount")}</span><span>− {money(discount)}</span></div> : null}
       <div className="sum-row"><span>{t("shipping")}</span><span>{ship ? (shipFee === 0 ? t("free") : money(shipFee)) : <span className="muted">{t("set_at_checkout")}</span>}</span></div>
+      {ship && ship.itemsFee > 0 && shipFee > 0 ? <div className="body-sm muted">{t("ship_items_fee", num(cartPieces), money(ship.itemsFee))}</div> : null}
       {ship ? <div className="body-sm muted">{t("delivery_days", num(ship.days))}</div> : null}
       <div className="sum-row sum-total"><span>{t("total")}</span><motion.strong animate={{ opacity: 1 }} initial={{ opacity: 0.4 }} key={subtotal - discount + shipFee}>{money(subtotal - discount + shipFee)}</motion.strong></div>
+      {payment === "cod" && depositOn && shipFee > 0 ? (
+        <>
+          <div className="sum-row" style={{ color: "var(--olive-ink)" }}><span>{t("deposit_now")}</span><span>{money(shipFee)}</span></div>
+          <div className="sum-row"><span>{t("cash_on_delivery_rest")}</span><span>{money(subtotal - discount)}</span></div>
+        </>
+      ) : null}
     </motion.aside>
   );
 }
 
 export default function CheckoutPage() {
   const shop = useShop();
-  const { t, L, lang, data, loaded, session, profile, cartLines, cart, setCart, store, reloadData, refreshProfile, waLink } = shop;
+  const { t, L, lang, data, loaded, session, profile, cartLines, cart, setCart, store, reloadData, refreshProfile, waLink, depositOn } = shop;
   const router = useRouter();
   usePageTitle(t("checkout"));
   // phone = the 10 digits after +20; whatsapp = the number after the chosen country's code
@@ -168,7 +175,16 @@ export default function CheckoutPage() {
       return;
     }
     store.set("mk_district", payload.district_id);
-    store.set("mk_last_order", { ...res, payment_method: payload.payment_method });
+    // everything the thanks page puts in the WhatsApp message
+    const district = districts?.find((d) => d.district_id === form.district);
+    store.set("mk_last_order", {
+      ...res, payment_method: payload.payment_method, customer_name: payload.customer_name, phone: payload.phone, whatsapp: payload.whatsapp,
+      governorate: gov ? L(gov, "name") : "", district: district ? (lang === "ar" ? district.name_ar || district.name_en : district.name_en) : "",
+      address: [payload.address_parts.street, payload.address_parts.area, payload.address_parts.building && `${t("addr_building")} ${payload.address_parts.building}`,
+        payload.address_parts.apartment && `${t("addr_apartment")} ${payload.address_parts.apartment}`].filter(Boolean).join("، "),
+      landmark: payload.address_parts.landmark, notes: payload.notes,
+      items: cartLines.map((l) => ({ name: L(l.item, "name"), qty: l.qty, total: l.total })),
+    });
     // the confirmation email; failures are recorded on the order and never block the customer
     db.functions.invoke("notify-order", { body: { history_id: res.history_id } }).catch(() => {});
     setCart([]);
@@ -266,14 +282,14 @@ export default function CheckoutPage() {
           {[["cod", "pay_cod"], ...(wantsInstapay ? [["instapay", "pay_instapay"]] : [])].map(([v, k]) => (
             <motion.label className="radio-card" key={v} whileHover={{ y: -2 }}>
               <input checked={form.payment === v} name="payment_method" onChange={() => setForm((f) => ({ ...f, payment: v }))} type="radio" value={v} />
-              <span><strong>{t(k)}</strong><small>{t(k + "_hint")}</small></span>
+              <span><strong>{t(k)}</strong><small>{v === "cod" && depositOn ? t("pay_cod_deposit_hint") : t(k + "_hint")}</small></span>
             </motion.label>
           ))}
         </fieldset></Reveal>
         <AnimatePresence>{formError ? <motion.p animate={{ opacity: 1, x: [0, -6, 6, -3, 3, 0] }} className="error" initial={{ opacity: 0 }} role="alert">{formError}</motion.p> : null}</AnimatePresence>
         <motion.button className="btn btn-primary btn-block" disabled={busy} type="submit" whileTap={{ scale: 0.98 }}>{busy ? t("placing") : t("place_order")}</motion.button>
       </form>
-      <Summary promo={promo} setPromo={setPromo} zoneId={form.zone} />
+      <Summary payment={form.payment} promo={promo} setPromo={setPromo} zoneId={form.zone} />
     </div>
   );
 }

@@ -175,7 +175,8 @@
     <td>${esc(o.customer_name)}<div class="muted">${esc(o.phone)}</div></td>
     <td>${esc(o.governorate)}${o.district_name ? `<div class="muted">${esc(o.district_name)}</div>` : ""}</td>
     <td class="muted" style="max-width:220px">${esc(itemsSummary(o))}</td>
-    <td>${PAY[o.payment_method] || o.payment_method}${o.payment_method !== "cod" ? `<div><span class="pill ${o.payment_status === "paid" ? "delivered" : "confirmed"}">${o.payment_status}</span></div>` : ""}</td>
+    <td>${PAY[o.payment_method] || o.payment_method}${o.payment_method !== "cod" ? `<div><span class="pill ${o.payment_status === "paid" ? "delivered" : "confirmed"}">${o.payment_status}</span></div>`
+      : Number(o.deposit) ? `<div><span class="pill ${o.payment_status === "paid" ? "delivered" : "confirmed"}">deposit ${o.payment_status === "paid" ? "paid" : "unpaid"}</span></div>` : ""}</td>
     <td>${pill(o.status)}${o.bosta_tracking_number ? `<div class="muted">Bosta ${esc(o.bosta_tracking_number)}</div>` : ""}</td>
     <td class="num">${money(o.total)}</td><td class="muted">${date(o.created_at)}</td></tr>`;
   const ordersTable = (list, selectable = false) => list.length ? `<div class="table-wrap"><table><thead><tr>
@@ -185,18 +186,46 @@
   function bindOrderRows(onChange) { $$("[data-order]").forEach((tr) => tr.onclick = () => showOrder(tr.dataset.order, onChange)); }
   const ORDER_SELECT = "*, order_items(name,quantity,unit_price,line_total,product_id,bundle_id)";
 
+  // the WhatsApp message to the customer: the whole order, and the transfer request while money is still to come by InstaPay
+  function orderWaText(o, instapay) {
+    const ar = o.lang !== "en", deposit = Number(o.deposit || 0);
+    const owes = o.payment_status !== "paid" && (o.payment_method === "instapay" || (o.payment_method === "cod" && deposit > 0));
+    const payNow = o.payment_method === "cod" ? deposit : Number(o.total);
+    const egp = (v) => `${Number(v).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${ar ? "ج.م" : "EGP"}`;
+    const name = (n) => { const [a, e] = String(n).split(" / "); return ar ? a : (e || a); };
+    const lines = [
+      `${ar ? "رقم الطلب" : "Order number"}: #${o.order_number}`,
+      `${ar ? "الاسم" : "Name"}: ${o.customer_name}`,
+      `${ar ? "الموبايل" : "Mobile"}: ${o.phone}`,
+      o.whatsapp && o.whatsapp !== o.phone ? `${ar ? "واتساب" : "WhatsApp"}: ${o.whatsapp}` : "",
+      `${ar ? "العنوان" : "Address"}: ${[o.governorate, o.district_name, o.address].filter(Boolean).join(" - ")}`,
+      `${ar ? "المنتجات" : "Products"}:\n${(o.order_items || []).map((i) => `• ${name(i.name)} × ${i.quantity} = ${egp(i.line_total)}`).join("\n")}`,
+      Number(o.discount) ? `${ar ? "الخصم" : "Discount"}: − ${egp(o.discount)}` : "",
+      `${ar ? "التوصيل" : "Delivery"}: ${egp(o.shipping_fee)}`,
+      `${ar ? "الإجمالي" : "Total"}: ${egp(o.total)}`,
+      owes ? `${ar ? "المطلوب تحويله الآن بإنستاباي" : "To pay now by InstaPay"}: ${egp(payNow)}` : "",
+      o.payment_method === "cod" ? `${ar ? "كاش عند الاستلام" : "Cash on delivery"}: ${egp(Math.max(0, Number(o.total) - (o.payment_status === "paid" || owes ? deposit : 0)))}` : "",
+    ].filter(Boolean).join("\n");
+    const head = owes ? (ar ? "لتأكيد الطلب، يُرجى تحويل المبلغ الموضّح عبر إنستا باي، ثم إرسال صورة إشعار التحويل." : "To confirm the order, please transfer the amount shown by InstaPay, then send a photo of the transfer notification.")
+      : (ar ? "أهلًا من ماسكاتي، دي تفاصيل طلبك:" : "Hello from Maskati, here are your order details:");
+    const link = owes && instapay ? `\n\n${ar ? "لينك الدفع" : "Payment link"}: ${instapay}` : "";
+    return `${head}\n\n${lines}${link}`;
+  }
+
   async function showOrder(id, onChange) {
-    const [{ data: o }, { data: history }] = await Promise.all([
+    const [{ data: o }, { data: history }, { data: contact }] = await Promise.all([
       db.from("orders").select(ORDER_SELECT).eq("id", id).single(),
-      db.from("order_status_history").select("*").eq("order_id", id).order("created_at")
+      db.from("order_status_history").select("*").eq("order_id", id).order("created_at"),
+      db.from("site_settings").select("value").eq("key", "contact").maybeSingle()
     ]);
     // WhatsApp goes to the customer's WhatsApp number (any country), else her Egyptian mobile
     const intl = o.whatsapp ? o.whatsapp.replace(/[^\d]/g, "") : o.phone.replace(/^\+?20/, "0").replace(/^0/, "20");
     const nexts = NEXT[o.status];
     const m = openModal(`${modalHead("Order #" + o.order_number)}<div class="modal-body form">
       <div class="actions" style="justify-content:flex-start">${pill(o.status)}
-        ${o.payment_method !== "cod" ? `<span class="pill ${o.payment_status === "paid" ? "delivered" : "confirmed"}">${o.payment_status}</span>` : ""}
-        <a class="btn btn-secondary btn-sm" href="https://wa.me/${esc(intl)}?text=${encodeURIComponent(`Maskati order #${o.order_number}`)}" target="_blank" rel="noopener">WhatsApp</a>
+        ${o.payment_method !== "cod" ? `<span class="pill ${o.payment_status === "paid" ? "delivered" : "confirmed"}">${o.payment_status}</span>`
+          : Number(o.deposit) ? `<span class="pill ${o.payment_status === "paid" ? "delivered" : "confirmed"}">deposit ${o.payment_status === "paid" ? "paid" : "unpaid"}</span>` : ""}
+        <a class="btn btn-secondary btn-sm" href="https://wa.me/${esc(intl)}?text=${encodeURIComponent(orderWaText(o, contact?.value?.instapay))}" target="_blank" rel="noopener">WhatsApp</a>
         <a class="btn btn-secondary btn-sm" href="tel:${esc(o.phone)}">Call</a>
         ${["cancelled", "returned"].includes(o.status) ? "" : `<button class="btn btn-primary btn-sm" id="o-edit">Edit order</button>`}</div>
       <dl class="kv">
@@ -216,12 +245,15 @@
         ${Number(o.discount) ? `<tr><td colspan="3">Discount</td><td class="num">− ${money(o.discount)}</td></tr>` : ""}
         <tr><td colspan="3">Delivery</td><td class="num">${money(o.shipping_fee)}</td></tr>
         <tr><td colspan="3"><strong>Total</strong></td><td class="num"><strong>${money(o.total)}</strong></td></tr>
+        ${Number(o.deposit) ? `<tr><td colspan="3">Delivery deposit by InstaPay (${o.payment_status === "paid" ? "received" : "not received yet"})</td><td class="num">${money(o.deposit)}</td></tr>
+        <tr><td colspan="3">Bosta collects in cash</td><td class="num">${money(Math.max(0, Number(o.total) - Number(o.deposit)))}</td></tr>` : ""}
       </tbody></table></div>
 
       <section class="panel" style="margin:0"><div class="panel-head"><div><h2>Bosta</h2>
         <p>${o.bosta_tracking_number ? `Tracking <a href="https://bosta.co/tracking-shipments?shipment-number=${esc(o.bosta_tracking_number)}" target="_blank" rel="noopener">${esc(o.bosta_tracking_number)}</a> · ${esc(o.bosta_state_label || "")}`
           : o.status !== "confirmed" ? "Not sent to Bosta."
           : o.payment_method !== "cod" && o.payment_status !== "paid" ? "Goes to Bosta automatically once you mark it paid."
+          : Number(o.deposit) && o.payment_status !== "paid" ? "Goes to Bosta automatically once you mark the delivery deposit paid."
           : o.bosta_next_try ? `Sending to Bosta automatically · try ${o.bosta_attempts + 1} at ${new Date(o.bosta_next_try).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}.`
           : o.bosta_error ? "Automatic sending stopped. Fix the problem below, then press Send to Bosta."
           : "Sending to Bosta automatically…"}</p>
@@ -233,6 +265,7 @@
         ${nexts.map((s) => `<button class="btn ${s === "cancelled" || s === "returned" ? "btn-danger" : "btn-secondary"} btn-sm" data-move="${s}">${STATUS_LABEL[s]}</button>`).join("")}
       </div><span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">Each move saves a history entry and emails the customer. Cancelled and Returned put the stock back.</span></div>` : ""}
       ${o.payment_method !== "cod" && o.payment_status !== "paid" ? `<div><button class="btn btn-secondary btn-sm" id="mark-paid">Mark as paid</button> <span class="muted">Check the transfer screenshot first.</span></div>` : ""}
+      ${o.payment_method === "cod" && Number(o.deposit) && o.payment_status !== "paid" ? `<div><button class="btn btn-secondary btn-sm" id="mark-paid">Mark deposit paid (${money(o.deposit)})</button> <span class="muted">Check the transfer screenshot first. Bosta will collect ${money(Math.max(0, Number(o.total) - Number(o.deposit)))}.</span></div>` : ""}
 
       <label class="field"><span>Private notes</span><textarea class="input" id="o-notes">${esc(o.admin_notes || "")}</textarea></label>
       <div><button class="btn btn-secondary btn-sm" id="save-notes">Save notes</button></div>
@@ -262,7 +295,11 @@
       catch (err) { toast("Bosta: " + err.message); e.target.disabled = false; }
     });
     $("#mark-paid", m)?.addEventListener("click", async () => {
-      if (!fail((await db.from("orders").update({ payment_status: "paid", paid_at: new Date().toISOString() }).eq("id", o.id)).error)) { toast(`Saved. #${o.order_number} is paid.`); reload(); }
+      if (fail((await db.from("orders").update({ payment_status: "paid", paid_at: new Date().toISOString() }).eq("id", o.id)).error)) return;
+      let extra = "";
+      // already with Bosta: lower the amount the courier collects
+      if (o.bosta_tracking_number) { try { const r = await bostaFetch("update", o.id); extra = r.ok ? ` · Bosta collects ${money(r.cod)}` : ` · Bosta: ${r.error}`; } catch (err) { extra = ` · Bosta: ${err.message}`; } }
+      toast(`Saved. #${o.order_number} ${Number(o.deposit) && o.payment_method === "cod" ? "deposit is" : "is"} paid${extra}.`); reload();
     });
     $("#save-notes", m).onclick = async () => { if (!fail((await db.from("orders").update({ admin_notes: $("#o-notes", m).value.trim() || null }).eq("id", o.id)).error)) toast("Notes saved."); };
     $$("[data-resend]", m).forEach((b) => b.onclick = async () => {
@@ -337,7 +374,7 @@
     const parts = o.address_parts || { street: o.address };
     const pv = (k) => esc(parts?.[k] ?? "");
     const m = openModal(`${modalHead("Edit order #" + o.order_number)}<form class="modal-body form" id="eo-form">
-      ${o.bosta_delivery_id ? `<div class="key-notice"><strong>This order is already with Bosta.</strong> Saving here doesn't change Bosta's copy. If you change the address, phone or amount to collect, change it in Bosta too.</div>` : ""}
+      ${o.bosta_tracking_number ? `<div class="key-notice"><strong>This order is already with Bosta.</strong> Saving sends the new address, phones and amount to collect to Bosta too. Bosta can't change the customer's name, and refuses changes once the courier is delivering or the order is finished.</div>` : ""}
       <div class="row two"><label class="field"><span>Customer name</span><input class="input" name="customer_name" required value="${esc(o.customer_name)}"></label>
         <label class="field"><span>Mobile</span><input class="input" name="phone" required dir="ltr" value="${esc(o.phone)}"></label></div>
       <div class="row two"><label class="field"><span>WhatsApp (optional)</span><input class="input" name="whatsapp" dir="ltr" value="${esc(o.whatsapp || "")}"></label>
@@ -399,7 +436,14 @@
       $("#eo-save", m).disabled = false;
       if (error) { const k = Object.keys(ERR).find((x) => error.message.includes(x)); $("#eo-msg", m).textContent = k ? ERR[k] : error.message; return; }
       m.close();
-      toast(data.changes.length ? `Saved #${o.order_number} · ${money(data.total)}${data.with_bosta ? " · update Bosta too" : ""}.` : "Nothing changed.");
+      if (!data.changes.length) { toast("Nothing changed."); onDone?.(); return; }
+      let bostaMsg = "";
+      if (o.bosta_tracking_number) {
+        // send the change to Bosta's copy of the delivery
+        try { const r = await bostaFetch("update", o.id); bostaMsg = r.ok ? ` · Bosta updated (collect ${money(r.cod)})` : ` · Bosta didn't take it: ${r.error}. Change it in the Bosta app.`; }
+        catch (err) { bostaMsg = ` · Bosta didn't take it: ${err.message}. Change it in the Bosta app.`; }
+      }
+      toast(`Saved #${o.order_number} · ${money(data.total)}${bostaMsg}`);
       onDone?.();
     };
   }
@@ -510,7 +554,7 @@
         let timer; $("#o-search").oninput = (e) => { clearTimeout(timer); timer = setTimeout(() => { search = e.target.value; render().then(() => { const el = $("#o-search"); el.focus(); el.setSelectionRange(el.value.length, el.value.length); }); }, 400); };
         $("#o-new").onclick = () => newOrder(render);
         $("#o-import").onclick = () => importCsv(render);
-        $("#o-export").onclick = () => exportCsv(list, term ? "search" : filter);
+        $("#o-export").onclick = () => exportDialog(term ? null : filter, term ? list : null);
         const picked = () => $$("[data-pick]:checked").map((c) => list.find((o) => o.id === c.dataset.pick));
         const syncBulk = () => { const n = picked().length; $("#bulk").hidden = !n; $("#bulk-count").textContent = `${n} selected`; };
         $$("[data-pick]").forEach((c) => c.onchange = syncBulk);
@@ -875,12 +919,13 @@
       $("#social-form").onsubmit = async (e) => { e.preventDefault(); if (!fail(await setSetting("social", trimAll(new FormData(e.target))))) toast("Saved. Social links are updated."); };
     },
     async delivery() {
-      const [{ data: dz, error }, { data: govs }, { data: counts }, flat, bosta, { data: keyInfo }] = await Promise.all([
+      const [{ data: dz, error }, { data: govs }, { data: counts }, flat, bosta, { data: keyInfo }, perItems, deposit] = await Promise.all([
         db.from("delivery_zones").select("*").order("sort_order"),
         db.from("shipping_zones").select("*").order("sort_order"),
         db.from("bosta_districts").select("city_id").eq("dropoff", true),
-        getSetting("flat_shipping_fee"), getSetting("bosta"), db.rpc("bosta_key_status")
+        getSetting("flat_shipping_fee"), getSetting("bosta"), db.rpc("bosta_key_status"), getSetting("delivery_per_items"), getSetting("cod_deposit")
       ]);
+      const per = perItems || {};
       const key = keyInfo || { set: false };
       if (error) throw error;
       const perCity = {}; (counts || []).forEach((r) => { perCity[r.city_id] = (perCity[r.city_id] || 0) + 1; });
@@ -900,6 +945,15 @@
           </tbody></table></div><div class="panel-body actions"><button class="btn btn-primary btn-sm" id="gov-save">Save governorates</button></div>`) +
         panel("Rates", "", `<form class="panel-body form" id="rates-form"><div class="row two">
           <label class="field"><span>Flat rate for governorates without a zone (EGP)</span><input class="input" type="number" min="0" name="flat" value="${Number(flat || 0)}"></label></div>
+          <div class="actions"><button class="btn btn-primary">Save</button></div></form>`) +
+        panel("Delivery fee by number of pieces", "The zone price covers a number of pieces. Above that, every few pieces add an extra amount. A routine counts as the products inside it. Leave any box at 0 to turn this off.", `<form class="panel-body form" id="per-form"><div class="row three">
+          <label class="field"><span>Zone price covers up to (pieces)</span><input class="input" type="number" min="0" name="included" value="${Number(per.included || 0)}"></label>
+          <label class="field"><span>Then every (pieces)</span><input class="input" type="number" min="0" name="every" value="${Number(per.every || 0)}"></label>
+          <label class="field"><span>Add (EGP)</span><input class="input" type="number" min="0" name="extra" value="${Number(per.extra || 0)}"></label></div>
+          <p class="muted" id="per-example" style="margin:0"></p>
+          <div class="actions"><button class="btn btn-primary">Save</button></div></form>`) +
+        panel("Delivery deposit", "When this is on, a cash-on-delivery customer pays only the delivery fee first by InstaPay, and the rest in cash to the courier. The order waits until you press Mark deposit paid on it, then goes to Bosta, and Bosta collects only the rest.", `<form class="panel-body form" id="deposit-form">
+          ${toggle(`name="enabled"`, !!deposit?.enabled, " Cash orders pay the delivery fee first by InstaPay")}
           <div class="actions"><button class="btn btn-primary">Save</button></div></form>`) +
         panel("Bosta API key", "Paste the key from Bosta → Settings → API Integration. It is stored locked away: nobody can read it back, not even this page, which only shows its last 4 characters.", `<form class="panel-body form" id="bosta-key-form" autocomplete="off">
           <p style="margin:0" id="bk-status">${key.set
@@ -939,6 +993,18 @@
       $("#rates-form").onsubmit = async (e) => { e.preventDefault(); const f = e.target;
         const err = await setSetting("flat_shipping_fee", Number(f.flat.value) || 0);
         if (!fail(err)) toast("Saved."); };
+      const perExample = () => {
+        const f = $("#per-form"), inc = Number(f.included.value) || 0, every = Number(f.every.value) || 0, extra = Number(f.extra.value) || 0;
+        $("#per-example").textContent = inc > 0 && every > 0 && extra > 0
+          ? "Example: " + [inc, inc + 1, inc + every, inc + every + 1, inc + 3 * every].map((n) => `${n} pieces = zone price${n > inc ? " + " + money(Math.ceil((n - inc) / every) * extra) : ""}`).join(" · ")
+          : "Off: every order pays only the zone price.";
+      };
+      perExample(); $("#per-form").oninput = perExample;
+      $("#per-form").onsubmit = async (e) => { e.preventDefault(); const f = e.target;
+        const v = { included: Math.max(0, Math.round(Number(f.included.value) || 0)), every: Math.max(0, Math.round(Number(f.every.value) || 0)), extra: Math.max(0, Number(f.extra.value) || 0) };
+        if (!fail(await setSetting("delivery_per_items", v))) toast(v.included && v.every && v.extra ? "Saved. Big orders now pay more delivery." : "Saved. Delivery by pieces is off."); };
+      $("#deposit-form").onsubmit = async (e) => { e.preventDefault(); const on = e.target.enabled.checked;
+        if (!fail(await setSetting("cod_deposit", { enabled: on }))) toast(on ? "Saved. Cash orders now pay the delivery fee first." : "Saved. Cash orders pay everything on delivery."); };
       $("#bosta-form").onsubmit = async (e) => { e.preventDefault(); const f = e.target;
         if (!fail(await setSetting("bosta", { ...cfg, package_size: f.package_size.value, business_location_id: f.business_location_id.value.trim() || null }))) toast("Saved."); };
       const testKey = async () => {
@@ -1003,19 +1069,78 @@
   };
 
   // ---------- Excel export ----------
+  // Export Excel: pick a period (and a status); every matching order is fetched, not only the 500 on screen
+  function exportDialog(status, searchList) {
+    const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const today = new Date(), monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+    const m = openModal(`${modalHead("Export orders to Excel")}<form class="modal-body form" id="ex-form">
+      ${searchList ? `<p class="muted" style="margin:0">You are searching. Export the ${searchList.length} orders found, or clear the search to export by date.</p>
+        <div class="actions"><button type="button" class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary">Export ${searchList.length} orders</button></div>` : `
+      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap">
+        <button type="button" class="btn btn-secondary btn-sm" data-range="today">Today</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-range="7">Last 7 days</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-range="month">This month</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-range="last-month">Last month</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-range="all">All time</button></div>
+      <div class="row two"><label class="field"><span>From</span><input class="input" type="date" name="from" value="${ymd(monthStart)}"></label>
+        <label class="field"><span>To (included)</span><input class="input" type="date" name="to" value="${ymd(today)}"></label></div>
+      <label class="field"><span>Status</span><select class="input" name="status"><option value="all">All statuses</option>${STATUSES.map((st) => `<option value="${st}" ${st === status ? "selected" : ""}>${STATUS_LABEL[st]}</option>`).join("")}</select></label>
+      <p id="ex-msg" class="muted" style="margin:0" aria-live="polite"></p>
+      <div class="actions"><button type="button" class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-primary" id="ex-go">Export</button></div>`}</form>`);
+    const f = $("#ex-form", m);
+    $$("[data-range]", m).forEach((b) => b.onclick = () => {
+      const r = b.dataset.range, d = new Date();
+      let from = d, to = d;
+      if (r === "7") from = new Date(d.getFullYear(), d.getMonth(), d.getDate() - 6);
+      if (r === "month") from = new Date(d.getFullYear(), d.getMonth(), 1);
+      if (r === "last-month") { from = new Date(d.getFullYear(), d.getMonth() - 1, 1); to = new Date(d.getFullYear(), d.getMonth(), 0); }
+      f.from.value = r === "all" ? "" : ymd(from); f.to.value = r === "all" ? "" : ymd(to);
+    });
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      if (searchList) { m.close(); exportCsv(searchList, "search"); return; }
+      const from = f.from.value, to = f.to.value, st = f.status.value;
+      if (from && to && from > to) { $("#ex-msg", m).textContent = "The From date is after the To date."; return; }
+      $("#ex-go", m).disabled = true;
+      const all = [];
+      try {
+        // the database sends at most 1000 rows at a time
+        for (let page = 0; ; page++) {
+          let q = db.from("orders").select(ORDER_SELECT).order("created_at", { ascending: true }).range(page * 1000, page * 1000 + 999);
+          if (from) q = q.gte("created_at", new Date(from + "T00:00:00").toISOString());
+          if (to) { const end = new Date(to + "T00:00:00"); end.setDate(end.getDate() + 1); q = q.lt("created_at", end.toISOString()); }
+          if (st !== "all") q = q.eq("status", st);
+          $("#ex-msg", m).textContent = `Loading orders… ${all.length}`;
+          const { data, error } = await q;
+          if (error) throw error;
+          all.push(...data);
+          if (data.length < 1000) break;
+        }
+      } catch (err) { $("#ex-msg", m).textContent = err.message; $("#ex-go", m).disabled = false; return; }
+      if (!all.length) { $("#ex-msg", m).textContent = "No orders in this period."; $("#ex-go", m).disabled = false; return; }
+      m.close();
+      exportCsv(all, `${st === "all" ? "all" : st}-${from || "start"}-to-${to || ymd(new Date())}`);
+    };
+  }
+
   function exportCsv(list, label) {
     const cols = [
       { header: "Order", width: 9, number: true }, { header: "Date", width: 17 }, { header: "Status", width: 13 }, { header: "Source", width: 11 },
       { header: "Customer", width: 22 }, { header: "Mobile", width: 16 }, { header: "WhatsApp", width: 16 }, { header: "Email", width: 24 },
       { header: "Governorate", width: 14 }, { header: "Area", width: 18 }, { header: "Address", width: 45 }, { header: "Items", width: 40 },
       { header: "Subtotal", width: 11, number: true }, { header: "Discount", width: 10, number: true }, { header: "Delivery", width: 10, number: true }, { header: "Total", width: 11, number: true },
-      { header: "Payment", width: 16 }, { header: "Paid", width: 8 }, { header: "Promo", width: 12 }, { header: "Bosta tracking", width: 16 }
+      { header: "Payment", width: 16 }, { header: "Paid", width: 8 }, { header: "Deposit", width: 10, number: true }, { header: "Cash to collect", width: 14, number: true },
+      { header: "Promo", width: 12 }, { header: "Bosta tracking", width: 16 }
     ];
+    // what the courier collects: everything for plain cash, the total less the deposit, nothing when paid by InstaPay
+    const cashDue = (o) => o.payment_method !== "cod" ? 0
+      : Number(o.deposit || 0) > 0 ? Math.max(0, Number(o.total) - Number(o.deposit))
+      : o.payment_status === "paid" ? 0 : Number(o.total);
     const when = (d) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")} ${String(x.getHours()).padStart(2, "0")}:${String(x.getMinutes()).padStart(2, "0")}`; };
     // phone numbers stay text, so Excel keeps the leading 0 and the +
     const rows = list.map((o) => [o.order_number, when(o.created_at), STATUS_LABEL[o.status], o.source, o.customer_name,
       String(o.phone || ""), String(o.whatsapp || ""), o.email, o.governorate, o.district_name, o.address, itemsSummary(o), o.subtotal, o.discount, o.shipping_fee, o.total,
-      PAY[o.payment_method], o.payment_status, o.promo_code, o.bosta_tracking_number]);
+      PAY[o.payment_method], o.payment_status, Number(o.deposit || 0), cashDue(o), o.promo_code, o.bosta_tracking_number]);
     XLSX_LITE.download(`maskati-orders-${label}-${new Date().toISOString().slice(0, 10)}.xlsx`, "Orders", cols, rows);
     toast(`Exported ${rows.length} orders to Excel.`);
   }

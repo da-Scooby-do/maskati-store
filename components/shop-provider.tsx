@@ -53,7 +53,8 @@ function useShopState() {
     for (const [key, v] of Object.entries(overrides)) if (v?.[lang]?.trim()) out[key] = v[lang]!;
     return out;
   }, [lang, data.settings.site_text]);
-  const t = useCallback((key: string, x?: string | number) => (dict[key] ?? key).replace("{x}", x === undefined ? "" : String(x)), [dict]);
+  const t = useCallback((key: string, x?: string | number, y?: string | number) =>
+    (dict[key] ?? key).replace("{x}", x === undefined ? "" : String(x)).replace("{y}", y === undefined ? "" : String(y)), [dict]);
   const L = useCallback((obj: object | null | undefined, field: string) => pick(obj, field, lang), [lang]);
   const money = useCallback((n: number | string | null | undefined) => fmtMoney(n, lang), [lang]);
   const num = useCallback((n: string | number) => fmtNum(n, lang), [lang]);
@@ -166,14 +167,23 @@ function useShopState() {
   const subtotal = cartLines.reduce((s, l) => s + l.total, 0);
   const cartCount = cart.reduce((s, l) => s + l.qty, 0);
 
-  const deliveryFeeFor = useCallback((zoneId: string | number | null | undefined, sub: number) => {
+  // physical pieces in the bag: a routine counts as the products inside it (the server counts the same way)
+  const cartPieces = cartLines.reduce((s, l) => s + l.qty * (l.type === "bundle" ? Math.max(1, (l.item as Bundle).product_ids?.length || 1) : 1), 0);
+
+  const deliveryFeeFor = useCallback((zoneId: string | number | null | undefined, sub: number, pieces = 0) => {
     const gov = data.zones.find((z) => String(z.id) === String(zoneId));
     if (!gov) return null;
     const dz = data.deliveryZones.find((d) => d.id === gov.delivery_zone_id);
     // no free delivery: every order pays its zone's fee (a promo code can still waive it)
-    const fee = dz ? Number(dz.fee) : Number(data.settings.flat_shipping_fee || 0);
-    return { gov, fee, days: dz?.days || "2-4" };
+    const base = dz ? Number(dz.fee) : Number(data.settings.flat_shipping_fee || 0);
+    // many pieces cost more: the zone price covers `included` pieces, then every `every` pieces add `extra`
+    const per = data.settings.delivery_per_items || {};
+    const included = Number(per.included) || 0, every = Number(per.every) || 0, extra = Number(per.extra) || 0;
+    const itemsFee = included > 0 && every > 0 && extra > 0 && pieces > included ? Math.ceil((pieces - included) / every) * extra : 0;
+    return { gov, fee: base + itemsFee, base, itemsFee, days: dz?.days || "2-4" };
   }, [data]);
+  // cash orders pay the delivery fee first by InstaPay when the owner turns this on
+  const depositOn = !!data.settings.cod_deposit?.enabled;
 
   const waNumber = String(data.settings.contact?.whatsapp || data.settings.social?.whatsapp || "").replace(/[^\d]/g, "");
   const waLink = useCallback((text?: string) => waNumber
@@ -184,7 +194,7 @@ function useShopState() {
   return {
     lang, setLang, t, L, money, num, data, loaded, loadError, retry: () => boot(0), reloadData: loadData,
     session, profile, isOwner, refreshProfile: () => loadProfile(session), recovering, setRecovering,
-    cart, setCart, cartLines, subtotal, cartCount, qtyOf, setQty, addToCart, stockOf, productById, bundleById,
+    cart, setCart, cartLines, subtotal, cartCount, cartPieces, depositOn, qtyOf, setQty, addToCart, stockOf, productById, bundleById,
     drawerOpen, openDrawer: () => setDrawerOpen(true), closeDrawer: () => setDrawerOpen(false),
     toastMsg, toast, deliveryFeeFor, waLink, store,
   };
