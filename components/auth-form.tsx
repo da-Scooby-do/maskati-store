@@ -226,6 +226,7 @@ export function AuthScreen({ returnTo, initial }: { returnTo?: string; initial?:
             <span className="text-sm text-ink-muted">{t("auth_side_title")}</span>
           </div>
           <AuthForm initial={initial} returnTo={returnTo} />
+          <p className="body-sm muted mt-6 text-center"><a href="/track">{t("track_order")}</a></p>
         </div>
       </div>
     </div>

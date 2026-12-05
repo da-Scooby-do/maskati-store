@@ -1,6 +1,5 @@
 "use client";
 
-import { Check } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -13,41 +12,14 @@ import { EASE, Reveal, Stagger, StaggerItem, WordsReveal } from "@/components/mo
 import { EgyptPhoneInput, SearchSelect, WhatsAppInput } from "@/components/pickers";
 import { usePageTitle, useShop } from "@/components/shop-provider";
 import { egyptNational, isEgyptMobile, joinInternational, splitInternational } from "@/lib/countries";
-import { STATUS_STEPS, trackUrl } from "@/lib/shop";
+import { OrderTimeline as Timeline } from "@/components/order-timeline";
+import { trackUrl } from "@/lib/shop";
 import { db } from "@/lib/supabase";
 
 interface OrderRow {
   id: string; order_number: number; created_at: string; status: string; total: number; payment_method: string; bosta_tracking_number: string | null;
   order_items: { name: string; quantity: number; product_id: string | null; bundle_id: string | null }[];
   order_status_history: { status: string; created_at: string }[];
-}
-
-function Timeline({ o }: { o: OrderRow }) {
-  const { t, lang } = useShop();
-  const terminal = ["cancelled", "returned"].includes(o.status);
-  const idx = (s: string) => STATUS_STEPS.indexOf(s as (typeof STATUS_STEPS)[number]);
-  const reached = (s: string) => o.order_status_history.some((h) => h.status === s) || idx(o.status) >= idx(s);
-  const when = (s: string) => {
-    const h = o.order_status_history.filter((x) => x.status === s).pop();
-    return h ? new Date(h.created_at).toLocaleDateString(lang === "ar" ? "ar-EG" : "en-GB", { day: "numeric", month: "short" }) : "";
-  };
-  const steps: string[] = terminal ? [...STATUS_STEPS.filter(reached), o.status] : [...STATUS_STEPS];
-  return (
-    <ol className="timeline">
-      {steps.map((s, i) => {
-        const done = reached(s) || s === o.status;
-        const stop = s === "cancelled" || s === "returned";
-        return (
-          <motion.li animate={{ opacity: 1, x: 0 }} className={`${done ? "done" : ""} ${stop ? "stop" : ""}`} initial={{ opacity: 0, x: 10 }} key={s} transition={{ delay: 0.15 * i, duration: 0.5, ease: EASE }}>
-            <motion.span animate={{ scale: 1 }} className="dot" initial={{ scale: done ? 0.4 : 1 }} transition={{ delay: 0.15 * i + 0.2, type: "spring", stiffness: 400, damping: 15 }}>
-              {done ? <Check className="size-3.5" strokeWidth={2} /> : null}
-            </motion.span>
-            <span>{t("status_" + s)}</span><span className="body-sm muted">{when(s)}</span>
-          </motion.li>
-        );
-      })}
-    </ol>
-  );
 }
 
 function Orders() {
@@ -174,6 +146,32 @@ function Password() {
   );
 }
 
+// a guest (ordered without an account) adds an email and password, keeping her orders on the same account
+function SaveAccount() {
+  const { t } = useShop();
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  return (
+    <form className="summary" onSubmit={async (e) => {
+      e.preventDefault();
+      const f = e.currentTarget;
+      const email = (f.elements.namedItem("se") as HTMLInputElement).value.trim();
+      const password = (f.elements.namedItem("sp") as HTMLInputElement).value;
+      setBusy(true);
+      const { error } = await db.auth.updateUser({ email, password });
+      setBusy(false);
+      setMsg(error ? (/already|registered|exists/i.test(error.message) ? t("save_account_taken") : error.message) : t("save_account_done", email));
+    }} style={{ maxWidth: 480 }}>
+      <h2 className="title">{t("save_account")}</h2>
+      <p className="body-sm muted" style={{ margin: 0 }}>{t("save_account_why")}</p>
+      <div className="field"><label htmlFor="se">{t("email")}</label><input autoComplete="email" className="input" dir="ltr" id="se" name="se" required type="email" /></div>
+      <div className="field"><label htmlFor="sp">{t("new_password")}</label><input autoComplete="new-password" className="input" dir="ltr" id="sp" minLength={8} name="sp" required type="password" /></div>
+      <button className="btn btn-primary" disabled={busy} type="submit">{t("save_account")}</button>
+      <p aria-live="polite" className="body-sm muted" style={{ margin: 0 }}>{msg}</p>
+    </form>
+  );
+}
+
 function Account() {
   const { t, loaded, session, profile, isOwner, recovering, setRecovering, toast } = useShop();
   const router = useRouter();
@@ -204,6 +202,7 @@ function Account() {
   }
 
   const first = profile?.full_name?.split(" ")[0];
+  const guest = !!session.user.is_anonymous;
   return (
     <div className="wrap" style={{ paddingBlock: "48px 64px" }}>
       <div className="section-head">
@@ -214,24 +213,36 @@ function Account() {
           <div>
             <span className="eyebrow">{t("account")}</span>
             <WordsReveal as="h1" className="display-lg" text={`${t("hello")}${first ? " " + first : ""}`} />
-            <p className="muted" style={{ margin: "8px 0 0" }}>{session.user.email}</p>
+            <p className="muted" style={{ margin: "8px 0 0" }}>{guest ? t("guest_label") : session.user.email}</p>
           </div>
         </div>
         <div className="hero-actions">
           {isOwner ? <SlideTextButton className="h-11 rounded-full bg-action px-6 text-on-action hover:bg-action-hover" href="/admin" hoverText={t("open_dashboard")} text={t("dashboard")} /> : null}
-          <button className="btn btn-secondary" onClick={async () => { await db.auth.signOut(); router.push("/"); }} type="button">{t("sign_out")}</button>
+          <button className="btn btn-secondary" onClick={async () => {
+            // a guest who signs out can't get back in: her orders stay findable only with "Track your order"
+            if (guest && !window.confirm(t("guest_sign_out_warn"))) return;
+            await db.auth.signOut(); router.push("/");
+          }} type="button">{t("sign_out")}</button>
         </div>
       </div>
+      {guest ? (
+        <Reveal className="mb-6">
+          <div className="ship-note" style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between" }}>
+            <span>{t("guest_account_note")}</span>
+            <button className="btn btn-secondary btn-sm" onClick={() => router.replace("/account?tab=save", { scroll: false })} type="button">{t("save_account")}</button>
+          </div>
+        </Reveal>
+      ) : null}
       <Reveal className="mb-8">
         <ContinuousTabs
           activeId={tab} layoutId="account-tabs"
           onChange={(id) => router.replace(id === "orders" ? "/account" : `/account?tab=${id}`, { scroll: false })}
-          tabs={[{ id: "orders", label: t("my_orders") }, { id: "details", label: t("my_details") }, { id: "password", label: t("change_password") }]}
+          tabs={[{ id: "orders", label: t("my_orders") }, { id: "details", label: t("my_details") }, guest ? { id: "save", label: t("save_account") } : { id: "password", label: t("change_password") }]}
         />
       </Reveal>
       <AnimatePresence mode="wait">
         <motion.div animate={{ opacity: 1, y: 0, filter: "blur(0px)" }} exit={{ opacity: 0, y: -12, filter: "blur(4px)" }} initial={{ opacity: 0, y: 16, filter: "blur(4px)" }} key={tab} transition={{ duration: 0.45, ease: EASE }}>
-          {tab === "details" ? <Details /> : tab === "password" ? <Password /> : <Orders />}
+          {tab === "details" ? <Details /> : tab === "password" && !guest ? <Password /> : tab === "save" && guest ? <SaveAccount /> : <Orders />}
         </motion.div>
       </AnimatePresence>
     </div>

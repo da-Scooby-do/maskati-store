@@ -17,7 +17,7 @@ interface District { district_id: string; name_en: string; name_ar: string | nul
 interface Promo { code: string; discount: number; free_shipping: boolean }
 
 function Summary({ zoneId, promo, setPromo, payment = "" }: { zoneId: string; promo: Promo | null; setPromo: (p: Promo | null) => void; payment?: string }) {
-  const { t, L, money, num, cartLines, subtotal, cartPieces, deliveryFeeFor, depositOn, session } = useShop();
+  const { t, L, money, num, cartLines, subtotal, cartPieces, deliveryFeeFor, depositOn } = useShop();
   const [code, setCode] = useState(promo?.code ?? "");
   const [msg, setMsg] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -44,8 +44,7 @@ function Summary({ zoneId, promo, setPromo, payment = "" }: { zoneId: string; pr
           <div>{money(l.total)}</div>
         </div>
       ))}
-      {session ? (
-        <>
+      <>
           <form className="promo" onSubmit={(e) => { e.preventDefault(); if (promo) { setPromo(null); setCode(""); } else if (code.trim()) check(code.trim(), false); }}>
             <label className="sr-only" htmlFor="promo-code">{t("promo_code")}</label>
             <input autoComplete="off" className="input" dir="ltr" id="promo-code" onChange={(e) => {
@@ -59,8 +58,7 @@ function Summary({ zoneId, promo, setPromo, payment = "" }: { zoneId: string; pr
             {promo ? <motion.p animate={{ opacity: 1, scale: 1 }} className="body-sm" initial={{ opacity: 0, scale: 0.9 }} key="ok" style={{ margin: 0, color: "var(--olive-ink)" }}>{t("promo_applied", promo.code)}</motion.p>
               : msg ? <motion.p animate={{ opacity: 1 }} className="body-sm" initial={{ opacity: 0 }} key="err" style={{ margin: 0, color: "var(--danger)" }}>{msg}</motion.p> : null}
           </AnimatePresence>
-        </>
-      ) : null}
+      </>
       <div className="sum-row"><span>{t("subtotal")}</span><span>{money(subtotal)}</span></div>
       {discount > 0 ? <div className="sum-row" style={{ color: "var(--olive-ink)" }}><span>{t("discount")}</span><span>− {money(discount)}</span></div> : null}
       <div className="sum-row"><span>{t("shipping")}</span><span>{ship ? (shipFee === 0 ? t("free") : money(shipFee)) : <span className="muted">{t("set_at_checkout")}</span>}</span></div>
@@ -83,7 +81,10 @@ export default function CheckoutPage() {
   const router = useRouter();
   usePageTitle(t("checkout"));
   // phone = the 10 digits after +20; whatsapp = the number after the chosen country's code
-  const [form, setForm] = useState({ name: "", phone: "", waIso: "EG", whatsapp: "", zone: "", district: "", street: "", area: "", building: "", apartment: "", landmark: "", notes: "", payment: "cod" });
+  const [form, setForm] = useState({ name: "", phone: "", waIso: "EG", whatsapp: "", zone: "", district: "", street: "", area: "", building: "", apartment: "", landmark: "", notes: "", payment: "cod", email: "" });
+  // no account needed: guests order straight away; "Sign in" shows the sign-in form instead
+  const [signingIn, setSigningIn] = useState(false);
+  const guest = !session || !!session.user.is_anonymous;
   const [districts, setDistricts] = useState<District[] | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
@@ -93,19 +94,20 @@ export default function CheckoutPage() {
 
   // fill in what we know: her profile, then what she typed last time
   useEffect(() => {
-    if (filled.current || !session) return;
+    if (filled.current) return;
     const saved = store.get<Record<string, string>>("mk_customer", {});
     const wa = splitInternational(profile?.whatsapp || saved.whatsapp);
+    // her account wins; then what is already typed; then what this browser saved last time
     setForm((f) => ({
       ...f,
-      name: profile?.full_name || saved.customer_name || f.name,
-      phone: egyptNational(profile?.phone || saved.phone || f.phone),
-      waIso: wa.number ? wa.iso : f.waIso,
-      whatsapp: wa.number || f.whatsapp,
-      zone: String(profile?.shipping_zone_id || saved.shipping_zone_id || f.zone || ""),
-      // the address she used last time, field by field
-      ...(["street", "area", "building", "apartment", "landmark"] as const).reduce((o, k) => ({ ...o, [k]: profile?.address_parts?.[k] || f[k] }), {}),
-      district: store.get<string>("mk_district", ""),
+      name: profile?.full_name || f.name || saved.customer_name || "",
+      phone: egyptNational(profile?.phone || f.phone || saved.phone || ""),
+      waIso: f.whatsapp ? f.waIso : wa.number ? wa.iso : f.waIso,
+      whatsapp: f.whatsapp || wa.number || "",
+      zone: String(profile?.shipping_zone_id || f.zone || saved.shipping_zone_id || ""),
+      ...(["street", "area", "building", "apartment", "landmark"] as const).reduce((o, k) => ({ ...o, [k]: profile?.address_parts?.[k] || f[k] || saved[k] || "" }), {}),
+      district: f.district || store.get<string>("mk_district", ""),
+      email: f.email || saved.email || "",
     }));
     if (profile) filled.current = true;
   }, [session, profile, store]);
@@ -151,15 +153,20 @@ export default function CheckoutPage() {
     if (form.phone.trim() && !isEgyptMobile(form.phone)) errs.phone = t("err_phone");
     const wa = joinInternational(form.waIso, form.whatsapp);
     if (form.whatsapp.trim() && !wa.valid) errs.whatsapp = t("err_whatsapp");
+    if (guest && form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(form.email.trim())) errs.email = t("err_email");
     setErrors(errs);
     if (Object.keys(errs).length) { document.getElementById(`c-${Object.keys(errs)[0]}`)?.focus(); return; }
 
     const payload = {
-      customer_name: form.name.trim(), phone: `+20${form.phone}`, whatsapp: wa.e164, email: session!.user.email, shipping_zone_id: Number(form.zone),
+      customer_name: form.name.trim(), phone: `+20${form.phone}`, whatsapp: wa.e164, email: (guest ? form.email.trim() : session?.user.email) || "", shipping_zone_id: Number(form.zone),
       district_id: form.district, address_parts: { street: form.street.trim(), area: form.area.trim(), building: form.building.trim(), apartment: form.apartment.trim(), landmark: form.landmark.trim() }, notes: form.notes.trim(), payment_method: form.payment,
       promo_code: promo?.code || "", lang, items: cart.map((c) => ({ type: c.type, id: c.id, quantity: c.qty })),
     };
     setBusy(true); setFormError("");
+    if (!session) {
+      const { error: anonError } = await db.auth.signInAnonymously();
+      if (anonError) { setBusy(false); setFormError(t("err_guest_off")); return; }
+    }
     const { data: res, error } = await db.rpc("place_order", { payload });
     setBusy(false);
     if (error) {
@@ -175,6 +182,9 @@ export default function CheckoutPage() {
       return;
     }
     store.set("mk_district", payload.district_id);
+    // next time on this browser, the form fills itself in
+    store.set("mk_customer", { customer_name: payload.customer_name, phone: payload.phone, whatsapp: payload.whatsapp, shipping_zone_id: payload.shipping_zone_id,
+      email: guest ? payload.email : "", ...payload.address_parts });
     // everything the thanks page puts in the WhatsApp message
     const district = districts?.find((d) => d.district_id === form.district);
     store.set("mk_last_order", {
@@ -193,7 +203,7 @@ export default function CheckoutPage() {
     router.push(`/thanks/${res.order_number}`);
   };
 
-  if (!session) {
+  if (signingIn && guest) {
     return (
       <div className="wrap checkout">
         <div>
@@ -202,6 +212,7 @@ export default function CheckoutPage() {
           <div className="rounded-3xl border border-line bg-surface-raised p-6 shadow-[0_24px_60px_-30px_rgba(0,0,0,0.35)] sm:p-8">
             <AuthForm returnTo="/checkout" />
           </div>
+          <button className="btn btn-secondary btn-block" onClick={() => setSigningIn(false)} style={{ marginTop: 16 }} type="button">{t("continue_as_guest")}</button>
         </div>
         <Summary promo={promo} setPromo={setPromo} zoneId="" />
       </div>
@@ -220,7 +231,14 @@ export default function CheckoutPage() {
     <div className="wrap checkout">
       <form noValidate onSubmit={submit}>
         <WordsReveal as="h1" className="display-lg" text={t("checkout_title")} />
-        <Reveal><p className="muted" style={{ margin: "8px 0 32px" }}>{t("signed_in_as", session.user.email)}</p></Reveal>
+        <Reveal>
+          {guest ? (
+            <div className="ship-note" style={{ margin: "8px 0 32px", display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between" }}>
+              <span>{t("guest_checkout_note")}</span>
+              <button className="btn btn-secondary btn-sm" onClick={() => setSigningIn(true)} type="button">{t("sign_in")}</button>
+            </div>
+          ) : <p className="muted" style={{ margin: "8px 0 32px" }}>{t("signed_in_as", session?.user.email)}</p>}
+        </Reveal>
         <Reveal><fieldset><legend className="title">{t("contact_info")}</legend>
           <div className="form-grid two">
             {field("name", t("full_name"), <input aria-invalid={!!errors.name} autoComplete="name" className="input" id="c-name" onChange={set("name")} value={form.name} />)}
@@ -249,6 +267,12 @@ export default function CheckoutPage() {
               <span className="body-sm muted">{t("whatsapp_hint")}</span>
             </div>
           ))}
+          {guest ? field("email", t("email_optional"), (
+            <div className="grid gap-2">
+              <input aria-invalid={!!errors.email} autoComplete="email" className="input" dir="ltr" id="c-email" inputMode="email" onChange={set("email")} type="email" value={form.email} />
+              <span className="body-sm muted">{t("email_optional_hint")}</span>
+            </div>
+          )) : null}
         </fieldset></Reveal>
         <Reveal><fieldset><legend className="title">{t("delivery")}</legend>
           <div className="form-grid two">

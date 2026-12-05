@@ -83,6 +83,7 @@ export default function ThanksPage() {
         {wa ? <SlideTextButton className="h-12 rounded-full bg-action px-8 text-on-action hover:bg-action-hover" href={wa} hoverText={t("whatsapp")} rel="noopener" target="_blank" text={payFirst ? t("send_on_whatsapp") : t("thanks_wa")} /> : null}
         <SlideTextButton className="h-12 rounded-full border-line-strong px-8 text-ink hover:bg-tint" href="/account" hoverText={t("follow_order")} text={t("my_orders")} variant="ghost" />
       </motion.div>
+      <Reveal delay={1}><a className="body-sm muted" href={`/track?n=${n}`}>{t("track_order")}</a></Reveal>
     </div>
   );
 }
