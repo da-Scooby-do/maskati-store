@@ -956,7 +956,7 @@ Press OK only to send it now with Bosta collecting the FULL ${money(o.total)}.`)
       const [{ data: dz, error }, { data: govs }, { data: counts }, flat, bosta, { data: keyInfo }, pricingRaw, tiersRaw, deposit] = await Promise.all([
         db.from("delivery_zones").select("*").order("sort_order"),
         db.from("shipping_zones").select("*").order("sort_order"),
-        db.from("bosta_districts").select("city_id,city_name").eq("dropoff", true),
+        db.rpc("bosta_cities"),
         getSetting("flat_shipping_fee"), getSetting("bosta"), db.rpc("bosta_key_status"), getSetting("delivery_pricing"), getSetting("delivery_tiers"), getSetting("cod_deposit")
       ]);
       const pricing = pricingRaw || { source: "zones", margin: 0, round_to: 5 };
@@ -964,7 +964,7 @@ Press OK only to send it now with Bosta collecting the FULL ${money(o.total)}.`)
       const cityNames = [...new Set((counts || []).map((r) => r.city_name).filter(Boolean))].sort();
       const key = keyInfo || { set: false };
       if (error) throw error;
-      const perCity = {}; (counts || []).forEach((r) => { perCity[r.city_id] = (perCity[r.city_id] || 0) + 1; });
+      const perCity = {}; (counts || []).forEach((r) => { perCity[r.city_id] = Number(r.areas) || 0; });
       const cfg = bosta || {};
       $("#content").innerHTML = head("Delivery & Bosta") +
         panel("Delivery zones", "Each zone has one delivery price. Customers pay the price of the zone their governorate is in.", `<div class="table-wrap"><table>

@@ -285,7 +285,7 @@ async function terminateDelivery(order: Record<string, any>) {
 async function refreshPrices() {
   const [{ data: govs }, { data: cities }, { data: settings }] = await Promise.all([
     db.from("shipping_zones").select("id,name_en,bosta_city_id"),
-    db.from("bosta_districts").select("city_id,city_name"),
+    db.rpc("bosta_cities"),
     db.from("site_settings").select("value").eq("key", "bosta").maybeSingle(),
   ]);
   const cityName: Record<string, string> = {};

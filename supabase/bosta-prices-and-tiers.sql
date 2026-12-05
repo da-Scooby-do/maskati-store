@@ -56,3 +56,13 @@ revoke all on function public._items_fee(integer) from public, anon, authenticat
 select cron.schedule('bosta-prices', '0 3 * * *', $$select public._bosta_call('prices')$$);
 
 delete from public.site_settings where key = 'delivery_per_items';
+
+-- one row per Bosta city: its name and how many delivery areas it has (the areas table is too big to read whole)
+create or replace function public.bosta_cities()
+returns table (city_id text, city_name text, areas bigint)
+language sql stable set search_path to ''
+as $$
+  select d.city_id, max(d.city_name), count(*) filter (where d.dropoff)
+  from public.bosta_districts d group by d.city_id;
+$$;
+grant execute on function public.bosta_cities() to anon, authenticated, service_role;
