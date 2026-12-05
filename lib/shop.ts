@@ -22,7 +22,7 @@ export interface Bundle {
 }
 export interface Review { id: string; product_id: string | null; customer_name: string; rating: number; title: string | null; body: string; is_verified: boolean }
 export interface Faq { id: string; question_en: string; question_ar: string; answer_en: string; answer_ar: string }
-export interface Governorate { id: number; name_en: string; name_ar: string; delivery_zone_id: number | null; bosta_city_id: string | null }
+export interface Governorate { id: number; name_en: string; name_ar: string; delivery_zone_id: number | null; bosta_city_id: string | null; bosta_fee?: number | null }
 export interface DeliveryZone { id: number; name_en: string; name_ar: string; fee: number; days: string }
 export interface Profile {
   id: string; email: string | null; full_name: string | null; phone: string | null; whatsapp: string | null; shipping_zone_id: number | null;

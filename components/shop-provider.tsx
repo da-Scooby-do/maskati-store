@@ -174,12 +174,18 @@ function useShopState() {
     const gov = data.zones.find((z) => String(z.id) === String(zoneId));
     if (!gov) return null;
     const dz = data.deliveryZones.find((d) => d.id === gov.delivery_zone_id);
-    // no free delivery: every order pays its zone's fee (a promo code can still waive it)
-    const base = dz ? Number(dz.fee) : Number(data.settings.flat_shipping_fee || 0);
-    // many pieces cost more: the zone price covers `included` pieces, then every `every` pieces add `extra`
-    const per = data.settings.delivery_per_items || {};
-    const included = Number(per.included) || 0, every = Number(per.every) || 0, extra = Number(per.extra) || 0;
-    const itemsFee = included > 0 && every > 0 && extra > 0 && pieces > included ? Math.ceil((pieces - included) / every) * extra : 0;
+    // the same rules as the server (public._delivery_fee and public._items_fee):
+    // Bosta's price for the governorate + the owner's margin, rounded up, when the owner chose Bosta's prices; else the zone price
+    const pricing = data.settings.delivery_pricing || {};
+    const round = Math.max(1, Number(pricing.round_to) || 5);
+    const base = pricing.source === "bosta" && gov.bosta_fee != null
+      ? Math.ceil((Number(gov.bosta_fee) + Math.max(0, Number(pricing.margin) || 0)) / round) * round
+      : dz ? Number(dz.fee) : Number(data.settings.flat_shipping_fee || 0);
+    // many pieces cost more: the range the order falls in adds its extra; above the last range, the last range's extra
+    const tiers: { from: number; to: number; extra: number }[] = Array.isArray(data.settings.delivery_tiers) ? data.settings.delivery_tiers : [];
+    const hit = [...tiers].sort((a, b) => a.from - b.from).find((t) => pieces >= t.from && pieces <= t.to)
+      ?? tiers.filter((t) => pieces > t.to).sort((a, b) => b.to - a.to)[0];
+    const itemsFee = hit ? Math.max(0, Number(hit.extra) || 0) : 0;
     return { gov, fee: base + itemsFee, base, itemsFee, days: dz?.days || "2-4" };
   }, [data]);
   // cash orders pay the delivery fee first by InstaPay when the owner turns this on

@@ -143,6 +143,23 @@
     return rows.filter((r) => r.some((c) => c.trim()));
   }
 
+  // ---------- delivery price: the same rules as public._delivery_fee and public._items_fee in the database ----------
+  function govFee(g, zones, pricing, flat) {
+    if (pricing?.source === "bosta" && g?.bosta_fee != null) {
+      const r = Math.max(1, Number(pricing.round_to) || 5);
+      return Math.ceil((Number(g.bosta_fee) + Math.max(0, Number(pricing.margin) || 0)) / r) * r;
+    }
+    const z = zones.find((d) => d.id === g?.delivery_zone_id);
+    return z ? Number(z.fee) : Number(flat || 0);
+  }
+  function tierExtra(tiers, pieces) {
+    if (!Array.isArray(tiers) || !tiers.length) return 0;
+    const hit = [...tiers].sort((a, b) => a.from - b.from).find((t) => pieces >= t.from && pieces <= t.to);
+    if (hit) return Number(hit.extra) || 0;
+    const below = tiers.filter((t) => pieces > t.to).sort((a, b) => b.to - a.to)[0];
+    return below ? Number(below.extra) || 0 : 0;
+  }
+
   // ---------- order actions shared by the list, bulk actions and the detail view ----------
   async function sendEmail(historyId) {
     const { data, error } = await db.functions.invoke("notify-order", { body: { history_id: historyId } });
@@ -154,8 +171,10 @@
     const mail = await sendEmail(historyId);
     return mail;
   }
-  async function sendToBosta(order) {
-    const { data, error } = await db.functions.invoke("bosta?action=create", { body: { order_id: order.id } });
+  // a cash order whose delivery deposit hasn't come in yet: sending it now makes Bosta collect the full total
+  const depositUnpaid = (o) => o.payment_method === "cod" && Number(o.deposit || 0) > 0 && o.payment_status !== "paid";
+  async function sendToBosta(order, full = false) {
+    const { data, error } = await db.functions.invoke("bosta?action=create", { body: { order_id: order.id, full } });
     if (error) {
       let msg = error.message;
       try { msg = (await error.context.json()).error || msg; } catch {}
@@ -286,7 +305,16 @@
     });
     $("#b-send", m)?.addEventListener("click", async (e) => {
       e.target.disabled = true; e.target.textContent = "Sending…";
-      try { const r = await sendToBosta(o); toast(`Sent to Bosta. Tracking ${r.tracking_number}.`); reload(); }
+      let full = false;
+      if (depositUnpaid(o)) {
+        if (!confirm(`The delivery deposit (${money(o.deposit)}) isn't marked paid.
+
+If the customer paid it, press Cancel and use "Mark deposit paid" first: Bosta will then collect only ${money(Math.max(0, Number(o.total) - Number(o.deposit)))}.
+
+Press OK only to send it now with Bosta collecting the FULL ${money(o.total)}.`)) { e.target.disabled = false; e.target.textContent = "Send to Bosta"; return; }
+        full = true;
+      }
+      try { const r = await sendToBosta(o, full); toast(`Sent to Bosta. Tracking ${r.tracking_number}.`); reload(); }
       catch (err) { toast("Bosta: " + err.message); reload(); }
     });
     $("#b-refresh", m)?.addEventListener("click", async (e) => {
@@ -309,9 +337,10 @@
 
   // ---------- new order (WhatsApp / Instagram / phone) ----------
   async function newOrder(onDone) {
-    const [{ data: zones }, { data: dzones }, { data: products }, { data: bundles }] = await Promise.all([
+    const [{ data: zones }, { data: dzones }, { data: products }, { data: bundles }, pricing, flat] = await Promise.all([
       db.from("shipping_zones").select("*").order("sort_order"), db.from("delivery_zones").select("*"),
-      db.from("products").select("id,name_en,price,stock").order("sort_order"), db.from("bundles").select("id,name_en,price").order("sort_order")
+      db.from("products").select("id,name_en,price,stock").order("sort_order"), db.from("bundles").select("id,name_en,price").order("sort_order"),
+      getSetting("delivery_pricing"), getSetting("flat_shipping_fee")
     ]);
     const options = [...products.map((p) => `<option value="product|${p.id}">${esc(p.name_en)} · ${money(p.price)} · stock ${p.stock}</option>`),
       ...bundles.map((b) => `<option value="bundle|${b.id}">${esc(b.name_en)} (routine) · ${money(b.price)}</option>`)].join("");
@@ -337,8 +366,8 @@
     $("#no-add", m).onclick = () => { $("#no-lines", m).insertAdjacentHTML("beforeend", line()); bindLines(); };
     $("#no-zone", m).onchange = async (e) => {
       const z = zones.find((x) => String(x.id) === e.target.value);
-      const dz = dzones.find((d) => d.id === z?.delivery_zone_id);
-      $("#no-fee", m).value = dz ? dz.fee : 0;
+      // the governorate's price (Bosta's or the zone's); add the pieces extra yourself if it applies
+      $("#no-fee", m).value = z ? govFee(z, dzones, pricing, flat) : 0;
       const { data: ds } = z?.bosta_city_id ? await db.from("bosta_districts").select("district_id,name_en,zone_name").eq("city_id", z.bosta_city_id).eq("dropoff", true).order("name_en") : { data: [] };
       $("#no-district", m).innerHTML = `<option value="">Choose</option>` + (ds || []).map((d) => `<option value="${esc(d.district_id)}">${esc(districtLabel(d))}</option>`).join("");
     };
@@ -431,6 +460,9 @@
       };
       const ERR = { item_unavailable: "Not enough stock for one of the items.", invalid_phone: "Check the mobile number.", invalid_name: "Write the customer's name.",
         invalid_address: "Write the address.", invalid_district: "Choose an area in the chosen governorate.", locked: "Cancelled and returned orders can't be edited.", empty_cart: "Add at least one item." };
+      // a paid delivery deposit only counts for cash on delivery: switching away would make Bosta collect nothing
+      if (o.payment_method === "cod" && Number(o.deposit || 0) > 0 && o.payment_status === "paid" && v.payment_method !== "cod"
+        && !confirm(`This order's delivery deposit (${money(o.deposit)}) was paid. With ${PAY[v.payment_method]} the order counts as fully paid and Bosta collects nothing. Change it anyway?`)) return;
       $("#eo-save", m).disabled = true;
       const { data, error } = await db.rpc("admin_update_order", { p_order: o.id, payload });
       $("#eo-save", m).disabled = false;
@@ -563,16 +595,18 @@
           const action = b.dataset.bulk, orders = picked();
           if (action === "cancelled" && !confirm(`Cancel ${orders.length} orders? Their stock goes back.`)) return;
           $$("[data-bulk]").forEach((x) => (x.disabled = true));
-          let ok = 0, skipped = 0, failedMsgs = [];
+          let ok = 0, skipped = 0, waiting = 0, failedMsgs = [];
           for (const o of orders) {
-            const can = action === "bosta" ? o.status === "confirmed" && !o.bosta_tracking_number : NEXT[o.status].includes(action);
+            if (action === "bosta" && o.status === "confirmed" && !o.bosta_tracking_number && depositUnpaid(o)) { waiting++; continue; }
+            // orders still waiting for their delivery deposit never go to Bosta from here (they'd be charged the full total)
+            const can = action === "bosta" ? o.status === "confirmed" && !o.bosta_tracking_number && !depositUnpaid(o) : NEXT[o.status].includes(action);
             if (!can) { skipped++; continue; }
             $("#bulk-count").textContent = `Working on #${o.order_number}…`;
             try { action === "bosta" ? await sendToBosta(o) : await moveOrder(o, action); ok++; }
             catch (e) { failedMsgs.push(`#${o.order_number}: ${e.message}`); }
             await sleep(1200); // spaced out so the email service doesn't block us
           }
-          toast(`${ok} done${skipped ? `, ${skipped} skipped (can't move forward)` : ""}${failedMsgs.length ? `, ${failedMsgs.length} failed` : ""}.`);
+          toast(`${ok} done${skipped ? `, ${skipped} skipped (can't move forward)` : ""}${waiting ? `, ${waiting} waiting for the delivery deposit (mark it paid and they go by themselves)` : ""}${failedMsgs.length ? `, ${failedMsgs.length} failed` : ""}.`);
           if (failedMsgs.length) alert(failedMsgs.join("\n"));
           refreshBadges(); render();
         });
@@ -919,13 +953,15 @@
       $("#social-form").onsubmit = async (e) => { e.preventDefault(); if (!fail(await setSetting("social", trimAll(new FormData(e.target))))) toast("Saved. Social links are updated."); };
     },
     async delivery() {
-      const [{ data: dz, error }, { data: govs }, { data: counts }, flat, bosta, { data: keyInfo }, perItems, deposit] = await Promise.all([
+      const [{ data: dz, error }, { data: govs }, { data: counts }, flat, bosta, { data: keyInfo }, pricingRaw, tiersRaw, deposit] = await Promise.all([
         db.from("delivery_zones").select("*").order("sort_order"),
         db.from("shipping_zones").select("*").order("sort_order"),
-        db.from("bosta_districts").select("city_id").eq("dropoff", true),
-        getSetting("flat_shipping_fee"), getSetting("bosta"), db.rpc("bosta_key_status"), getSetting("delivery_per_items"), getSetting("cod_deposit")
+        db.from("bosta_districts").select("city_id,city_name").eq("dropoff", true),
+        getSetting("flat_shipping_fee"), getSetting("bosta"), db.rpc("bosta_key_status"), getSetting("delivery_pricing"), getSetting("delivery_tiers"), getSetting("cod_deposit")
       ]);
-      const per = perItems || {};
+      const pricing = pricingRaw || { source: "zones", margin: 0, round_to: 5 };
+      const tiers = Array.isArray(tiersRaw) && tiersRaw.length ? tiersRaw : [];
+      const cityNames = [...new Set((counts || []).map((r) => r.city_name).filter(Boolean))].sort();
       const key = keyInfo || { set: false };
       if (error) throw error;
       const perCity = {}; (counts || []).forEach((r) => { perCity[r.city_id] = (perCity[r.city_id] || 0) + 1; });
@@ -946,12 +982,19 @@
         panel("Rates", "", `<form class="panel-body form" id="rates-form"><div class="row two">
           <label class="field"><span>Flat rate for governorates without a zone (EGP)</span><input class="input" type="number" min="0" name="flat" value="${Number(flat || 0)}"></label></div>
           <div class="actions"><button class="btn btn-primary">Save</button></div></form>`) +
-        panel("Delivery fee by number of pieces", "The zone price covers a number of pieces. Above that, every few pieces add an extra amount. A routine counts as the products inside it. Leave any box at 0 to turn this off.", `<form class="panel-body form" id="per-form"><div class="row three">
-          <label class="field"><span>Zone price covers up to (pieces)</span><input class="input" type="number" min="0" name="included" value="${Number(per.included || 0)}"></label>
-          <label class="field"><span>Then every (pieces)</span><input class="input" type="number" min="0" name="every" value="${Number(per.every || 0)}"></label>
-          <label class="field"><span>Add (EGP)</span><input class="input" type="number" min="0" name="extra" value="${Number(per.extra || 0)}"></label></div>
-          <p class="muted" id="per-example" style="margin:0"></p>
-          <div class="actions"><button class="btn btn-primary">Save</button></div></form>`) +
+        panel("Delivery prices from Bosta", "Bosta's price for one normal parcel to each governorate, from your pickup city, VAT included. It refreshes by itself every night. Turn on Use Bosta's prices and customers pay Bosta's price plus your margin, rounded up. A governorate without a Bosta price keeps its zone price.", `<form class="panel-body form" id="bp-form">
+          ${toggle(`name="on"`, pricing.source === "bosta", " Use Bosta's prices at checkout")}
+          <div class="row three"><label class="field"><span>Add on top of Bosta's price (EGP)</span><input class="input" type="number" min="0" step="1" name="margin" value="${Number(pricing.margin || 0)}"></label>
+            <label class="field"><span>Round up to</span><select class="input" name="round_to">${[1, 5, 10].map((r) => `<option value="${r}" ${Number(pricing.round_to || 5) === r ? "selected" : ""}>${r === 1 ? "Exact (1 EGP)" : r + " EGP"}</option>`).join("")}</select></label>
+            <label class="field"><span>Pickup city (where Bosta collects from)</span><select class="input" name="pickup_city">${(cityNames.length ? cityNames : ["Cairo", "Giza"]).map((c) => `<option ${(cfg.pickup_city || "Cairo") === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label></div>
+          <div class="actions" style="justify-content:space-between"><button type="button" class="btn btn-secondary" id="bp-fetch" ${key.set ? "" : "disabled"}>Get prices from Bosta now</button><button class="btn btn-primary">Save</button></div></form>
+          <div class="table-wrap"><table><thead><tr><th>Governorate</th><th class="num">Bosta price</th><th>Updated</th><th class="num">Zone price</th><th class="num">Customer pays</th></tr></thead><tbody id="bp-rows"></tbody></table></div>`) +
+        panel("Delivery fee by number of pieces", "Each range of pieces pays the delivery price plus its extra. Example: 1 to 3 pieces pay the normal price (extra 0), 4 to 6 pieces pay 25 EGP more. Orders above the last range pay the last range's extra. A routine counts as the products inside it. Remove every range to turn this off.", `<form class="panel-body form" id="tier-form">
+          <div class="form" id="tier-rows"></div>
+          <button type="button" class="btn btn-secondary btn-sm" id="tier-add" style="justify-self:start">Add range</button>
+          <p class="muted" id="tier-example" style="margin:0"></p>
+          <p id="tier-msg" style="color:var(--danger);margin:0" aria-live="polite"></p>
+          <div class="actions"><button class="btn btn-primary">Save ranges</button></div></form>`) +
         panel("Delivery deposit", "When this is on, a cash-on-delivery customer pays only the delivery fee first by InstaPay, and the rest in cash to the courier. The order waits until you press Mark deposit paid on it, then goes to Bosta, and Bosta collects only the rest.", `<form class="panel-body form" id="deposit-form">
           ${toggle(`name="enabled"`, !!deposit?.enabled, " Cash orders pay the delivery fee first by InstaPay")}
           <div class="actions"><button class="btn btn-primary">Save</button></div></form>`) +
@@ -993,16 +1036,72 @@
       $("#rates-form").onsubmit = async (e) => { e.preventDefault(); const f = e.target;
         const err = await setSetting("flat_shipping_fee", Number(f.flat.value) || 0);
         if (!fail(err)) toast("Saved."); };
-      const perExample = () => {
-        const f = $("#per-form"), inc = Number(f.included.value) || 0, every = Number(f.every.value) || 0, extra = Number(f.extra.value) || 0;
-        $("#per-example").textContent = inc > 0 && every > 0 && extra > 0
-          ? "Example: " + [inc, inc + 1, inc + every, inc + every + 1, inc + 3 * every].map((n) => `${n} pieces = zone price${n > inc ? " + " + money(Math.ceil((n - inc) / every) * extra) : ""}`).join(" · ")
-          : "Off: every order pays only the zone price.";
+      // Bosta prices table: what each governorate pays now, with the settings in the form
+      const bpRows = () => {
+        const f = $("#bp-form");
+        const p = { source: f.on.checked ? "bosta" : "zones", margin: Number(f.margin.value) || 0, round_to: Number(f.round_to.value) || 5 };
+        $("#bp-rows").innerHTML = govs.filter((g) => g.is_active).map((g) => {
+          const zone = govFee(g, dz, { source: "zones" }, flat);
+          return `<tr><td>${esc(g.name_en)}</td><td class="num">${g.bosta_fee != null ? money(g.bosta_fee) : `<span class="muted">—</span>`}</td>
+            <td class="muted">${g.bosta_fee_at ? date(g.bosta_fee_at) : ""}</td><td class="num">${money(zone)}</td><td class="num"><strong>${money(govFee(g, dz, p, flat))}</strong></td></tr>`;
+        }).join("");
       };
-      perExample(); $("#per-form").oninput = perExample;
-      $("#per-form").onsubmit = async (e) => { e.preventDefault(); const f = e.target;
-        const v = { included: Math.max(0, Math.round(Number(f.included.value) || 0)), every: Math.max(0, Math.round(Number(f.every.value) || 0)), extra: Math.max(0, Number(f.extra.value) || 0) };
-        if (!fail(await setSetting("delivery_per_items", v))) toast(v.included && v.every && v.extra ? "Saved. Big orders now pay more delivery." : "Saved. Delivery by pieces is off."); };
+      bpRows(); $("#bp-form").oninput = bpRows; $("#bp-form").onchange = bpRows;
+      $("#bp-form").onsubmit = async (e) => { e.preventDefault(); const f = e.target;
+        const p = { source: f.on.checked ? "bosta" : "zones", margin: Math.max(0, Number(f.margin.value) || 0), round_to: Number(f.round_to.value) || 5 };
+        if (p.source === "bosta" && !govs.some((g) => g.bosta_fee != null)) { toast("Press Get prices from Bosta now first."); return; }
+        if (fail(await setSetting("delivery_pricing", p))) return;
+        if (fail(await setSetting("bosta", { ...cfg, pickup_city: f.pickup_city.value }))) return;
+        toast(p.source === "bosta" ? "Saved. Checkout now uses Bosta's prices." : "Saved. Checkout uses your zone prices."); PAGES.delivery(); };
+      $("#bp-fetch").onclick = async (e) => {
+        const b = e.target; b.disabled = true; b.textContent = "Asking Bosta…";
+        // the pickup city in the form counts, even before Save
+        const f = $("#bp-form");
+        if ((cfg.pickup_city || "Cairo") !== f.pickup_city.value && fail(await setSetting("bosta", { ...cfg, pickup_city: f.pickup_city.value }))) { b.disabled = false; return; }
+        try {
+          const r = await bostaFetch("prices");
+          if (!r.ok) throw new Error(r.error);
+          toast(`Got ${r.updated} prices from Bosta${r.failed?.length ? ` · ${r.failed.length} failed: ${r.failed.join("; ")}` : ""}.`);
+          PAGES.delivery();
+        } catch (err) { toast("Bosta: " + err.message); b.disabled = false; b.textContent = "Get prices from Bosta now"; }
+      };
+
+      // ranges of pieces
+      const tierRow = (t = {}) => `<div style="display:grid;grid-template-columns:repeat(3,1fr) 36px;gap:8px;align-items:end" data-tier>
+        <label class="field"><span>From (pieces)</span><input class="input" type="number" min="1" step="1" data-from value="${t.from ?? ""}"></label>
+        <label class="field"><span>To (pieces)</span><input class="input" type="number" min="1" step="1" data-to value="${t.to ?? ""}"></label>
+        <label class="field"><span>Extra (EGP)</span><input class="input" type="number" min="0" step="1" data-extra value="${t.extra ?? 0}"></label>
+        <button type="button" class="icon-btn" data-tier-rm aria-label="Remove range">✕</button></div>`;
+      const readTiers = () => $$("[data-tier]").map((r) => ({ from: Math.round(Number($("[data-from]", r).value)), to: Math.round(Number($("[data-to]", r).value)), extra: Math.max(0, Number($("[data-extra]", r).value) || 0) }));
+      const checkTiers = (list) => {
+        const sorted = [...list].sort((a, b) => a.from - b.from);
+        for (const [i, t] of sorted.entries()) {
+          if (!(t.from >= 1) || !(t.to >= 1)) return "Fill in From and To on every range.";
+          if (t.from > t.to) return `The range ${t.from} to ${t.to} goes backwards.`;
+          if (i && t.from <= sorted[i - 1].to) return `The ranges ${sorted[i - 1].from}–${sorted[i - 1].to} and ${t.from}–${t.to} overlap.`;
+        }
+        return "";
+      };
+      const tierExample = () => {
+        const list = readTiers(), err = checkTiers(list);
+        $("#tier-msg").textContent = list.length ? err : "";
+        $("#tier-example").textContent = !list.length ? "Off: every order pays only the delivery price."
+          : err ? "" : "Example: " + [...new Set([1, ...list.flatMap((t) => [t.from, t.to]), Math.max(...list.map((t) => t.to)) + 2])].sort((a, b) => a - b)
+            .map((n) => `${n} pieces = price${tierExtra(list, n) ? " + " + money(tierExtra(list, n)) : ""}`).join(" · ");
+      };
+      const bindTiers = () => { $$("[data-tier-rm]").forEach((b) => b.onclick = () => { b.closest("[data-tier]").remove(); tierExample(); }); };
+      $("#tier-rows").innerHTML = tiers.map(tierRow).join("");
+      bindTiers(); tierExample();
+      $("#tier-form").oninput = tierExample;
+      $("#tier-add").onclick = () => {
+        const list = readTiers(), last = list.sort((a, b) => b.to - a.to)[0];
+        $("#tier-rows").insertAdjacentHTML("beforeend", tierRow(last ? { from: last.to + 1, to: last.to + 3, extra: (last.extra || 0) + 25 } : { from: 1, to: 3, extra: 0 }));
+        bindTiers(); tierExample();
+      };
+      $("#tier-form").onsubmit = async (e) => { e.preventDefault();
+        const list = readTiers().sort((a, b) => a.from - b.from), err = checkTiers(list);
+        if (err) { $("#tier-msg").textContent = err; return; }
+        if (!fail(await setSetting("delivery_tiers", list))) toast(list.length ? "Saved. Delivery now depends on the number of pieces." : "Saved. Delivery by pieces is off."); };
       $("#deposit-form").onsubmit = async (e) => { e.preventDefault(); const on = e.target.enabled.checked;
         if (!fail(await setSetting("cod_deposit", { enabled: on }))) toast(on ? "Saved. Cash orders now pay the delivery fee first." : "Saved. Cash orders pay everything on delivery."); };
       $("#bosta-form").onsubmit = async (e) => { e.preventDefault(); const f = e.target;

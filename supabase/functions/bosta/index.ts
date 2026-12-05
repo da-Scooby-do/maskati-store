@@ -7,6 +7,7 @@
 //   ?action=create       owner: send one order now (the "Send to Bosta" button, also used to retry)
 //   ?action=update       owner: send an edited order's address, phones and amount to collect to its Bosta delivery
 //   ?action=refresh      owner: pull the latest Bosta state for an order
+//   ?action=prices       owner or database (daily job): store Bosta's delivery price for every governorate
 //   ?action=webhook      Bosta: state changed. We never trust the payload; we re-read the delivery from Bosta.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
@@ -280,6 +281,35 @@ async function terminateDelivery(order: Record<string, any>) {
   await db.from("order_status_history").insert({ order_id: order.id, status: order.status, note: "Bosta delivery cancelled", email_status: "skipped" });
 }
 
+/** Ask Bosta what it charges to deliver one normal parcel to each governorate, and store it (VAT included). */
+async function refreshPrices() {
+  const [{ data: govs }, { data: cities }, { data: settings }] = await Promise.all([
+    db.from("shipping_zones").select("id,name_en,bosta_city_id"),
+    db.from("bosta_districts").select("city_id,city_name"),
+    db.from("site_settings").select("value").eq("key", "bosta").maybeSingle(),
+  ]);
+  const cityName: Record<string, string> = {};
+  for (const c of cities || []) if (c.city_name) cityName[c.city_id] = c.city_name;
+  const pickup = String((settings?.value as Record<string, any>)?.pickup_city || "Cairo");
+  const updated: { id: number; name: string; fee: number }[] = [], failed: string[] = [];
+  const list = (govs || []).filter((g) => g.bosta_city_id && cityName[g.bosta_city_id]);
+  // a few at a time, so Bosta isn't flooded
+  for (let i = 0; i < list.length; i += 5) {
+    await Promise.all(list.slice(i, i + 5).map(async (g) => {
+      try {
+        const q = new URLSearchParams({ dropOffCity: cityName[g.bosta_city_id], pickupCity: pickup, type: "SEND", size: "Normal" });
+        const d = await bosta(`/pricing/shipment/calculator?${q}`);
+        const fee = Number(d?.priceAfterVat ?? (Number(d?.priceBeforeVat ?? d?.shippingFee) * (1 + Number(d?.vat ?? 0.14))));
+        if (!Number.isFinite(fee) || fee <= 0) throw new Error("no price");
+        const { error } = await db.from("shipping_zones").update({ bosta_fee: Math.round(fee * 100) / 100, bosta_fee_at: new Date().toISOString() }).eq("id", g.id);
+        if (error) throw error;
+        updated.push({ id: g.id, name: g.name_en, fee });
+      } catch (e) { failed.push(`${g.name_en}: ${String((e as Error).message || e).slice(0, 80)}`); }
+    }));
+  }
+  return { updated: updated.length, failed, pickup };
+}
+
 async function loadKey() {
   const { data } = await db.rpc("_get_secret", { p_name: "bosta_api_key" });
   return (typeof data === "string" && data) || Deno.env.get("BOSTA_API_KEY") || undefined;
@@ -330,6 +360,11 @@ Deno.serve(async (req) => {
       } catch (e) {
         return json({ ok: false, error: String((e as Error).message || e) });
       }
+    }
+    if (action === "prices") {
+      if (!auto && !(await isAdmin(req))) return json({ error: "forbidden" }, 403);
+      if (!BOSTA_KEY) return json({ ok: false, error: "No Bosta API key saved yet." });
+      return json({ ok: true, ...(await refreshPrices()) });
     }
     if (action === "dispatch" || action === "sync") {
       if (!auto && !(await isAdmin(req))) return json({ error: "forbidden" }, 403);
@@ -418,6 +453,10 @@ Deno.serve(async (req) => {
       // the owner's button: send now, also after automatic tries gave up
       if (order.bosta_tracking_number) return json({ error: `Already sent to Bosta (tracking ${order.bosta_tracking_number}).` }, 400);
       if (order.status !== "confirmed") return json({ error: `Only confirmed orders can be sent to Bosta (this one is ${order.status}).` }, 400);
+      // a delivery deposit not yet received: Bosta would collect the full total. Only on purpose (the owner confirmed it).
+      if (order.payment_method === "cod" && Number(order.deposit || 0) > 0 && order.payment_status !== "paid" && body.full !== true) {
+        return json({ error: `The delivery deposit (${Number(order.deposit)} EGP) isn't marked paid yet. Mark it paid first, so Bosta collects only ${Math.max(0, Number(order.total) - Number(order.deposit))} EGP.` }, 409);
+      }
       try {
         return json({ ok: true, ...(await createDelivery(order)) });
       } catch (e) {
