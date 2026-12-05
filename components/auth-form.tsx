@@ -199,11 +199,19 @@ export function AuthForm({ returnTo = "/account", initial = "signin" }: { return
 
 /** The sign-in screen: the form in a card, with what an account gives her beside it on wide screens. */
 export function AuthScreen({ returnTo, initial }: { returnTo?: string; initial?: Mode }) {
-  const { t } = useShop();
+  const { t, cartCount } = useShop();
   const perks = ["perk_orders", "perk_address", "perk_offers"];
   return (
     <div className="wrap py-8 md:py-16">
       <h1 className="sr-only">{t("account")}</h1>
+      {/* an account is optional: say so first, with the ways forward that need none */}
+      <div className="ship-note mx-auto mb-6 max-w-5xl" style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between" }}>
+        <span><strong>{t("no_account_needed")}</strong><br /><span className="body-sm">{t("no_account_needed_text")}</span></span>
+        <span style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          <a className="btn btn-primary btn-sm" href={cartCount ? "/checkout" : "/shop"}>{cartCount ? t("checkout_as_guest") : t("shop_now")}</a>
+          <a className="btn btn-secondary btn-sm" href="/track">{t("track_order")}</a>
+        </span>
+      </div>
       <div className="mx-auto grid max-w-5xl items-stretch overflow-hidden rounded-3xl border border-line bg-surface-raised shadow-[0_24px_60px_-30px_rgba(0,0,0,0.35)] md:grid-cols-[1fr_1.1fr]">
         <div className="relative hidden flex-col justify-between gap-8 overflow-hidden bg-band p-10 text-on-band md:flex">
           <div>
