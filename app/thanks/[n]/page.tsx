@@ -26,6 +26,10 @@ export default function ThanksPage() {
   const payNow = prepaid ? Number(last.total || 0) : deposit;
   const instapay = data.settings.contact?.instapay;
   const payLink = instapay && /^https?:\/\//i.test(instapay) ? instapay : "";
+  // the InstaPay account to transfer to (Dashboard → Contact)
+  const ipNumber: string = data.settings.contact?.instapay_number || "";
+  const ipName: string = data.settings.contact?.instapay_name || "";
+  const ipLines = [ipNumber ? `${lang === "ar" ? "رقم إنستا باي" : "InstaPay number"}: ${ipNumber}` : "", ipName ? `${lang === "ar" ? "باسم" : "Name"}: ${ipName}` : ""].filter(Boolean).join("\n");
 
   // the full order in the WhatsApp message: number, customer, address, products and amounts
   const ar = lang === "ar";
@@ -48,7 +52,7 @@ export default function ThanksPage() {
   const text = !mine
     ? ar ? `أهلًا ماسكاتي، بخصوص طلب رقم ${n}.` : `Hello Maskati, about order ${n}.`
     : payFirst
-      ? `${ar ? "لتأكيد الطلب، يُرجى تحويل المبلغ الموضّح عبر إنستا باي، ثم إرسال صورة إشعار التحويل." : "To confirm the order, please transfer the amount shown by InstaPay, then send a photo of the transfer notification."}\n\n${details}${instapay ? `\n\n${ar ? "لينك الدفع" : "Payment link"}: ${instapay}` : ""}`
+      ? `${ar ? "لتأكيد الطلب، يُرجى تحويل المبلغ الموضّح عبر إنستا باي، ثم إرسال صورة إشعار التحويل." : "To confirm the order, please transfer the amount shown by InstaPay, then send a photo of the transfer notification."}\n\n${details}${ipLines ? `\n\n${ipLines}` : ""}${instapay ? `\n\n${ar ? "لينك الدفع" : "Payment link"}: ${instapay}` : ""}`
       : `${ar ? "أهلًا ماسكاتي، عملت طلب جديد:" : "Hello Maskati, I placed a new order:"}\n\n${details}`;
   const wa = waLink(text);
 
@@ -75,6 +79,7 @@ export default function ThanksPage() {
               {prepaid ? t("instapay_next", money(last.total)) : t("deposit_next", money(deposit), money(Number(last.total || 0) - deposit))}
               {payLink ? <><br /><a className="btn btn-primary btn-sm" href={payLink} rel="noopener" style={{ marginTop: 10 }} target="_blank">{t("pay_now_instapay")}</a></>
                 : instapay ? <><br /><strong dir="ltr">{instapay}</strong></> : null}
+              {ipNumber ? <><br />{t("instapay_number")}: <strong dir="ltr">{ipNumber}</strong>{ipName ? <> · {t("instapay_name")}: <strong>{ipName}</strong></> : null}</> : null}
             </div>
           ) : <p className="title">{t("pay_on_delivery", money(last.total))}</p>}
         </Reveal>

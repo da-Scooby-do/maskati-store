@@ -208,7 +208,7 @@
   const ORDER_SELECT = "*, order_items(name,quantity,unit_price,line_total,product_id,bundle_id)";
 
   // the WhatsApp message to the customer: the whole order, and the transfer request while money is still to come by InstaPay
-  function orderWaText(o, instapay) {
+  function orderWaText(o, instapay, contact) {
     const ar = o.lang !== "en", deposit = Number(o.deposit || 0);
     const owes = o.payment_status !== "paid" && (o.payment_method === "instapay" || (o.payment_method === "cod" && deposit > 0));
     const payNow = o.payment_method === "cod" ? deposit : Number(o.total);
@@ -229,8 +229,10 @@
     ].filter(Boolean).join("\n");
     const head = owes ? (ar ? "لتأكيد الطلب، يُرجى تحويل المبلغ الموضّح عبر إنستا باي، ثم إرسال صورة إشعار التحويل." : "To confirm the order, please transfer the amount shown by InstaPay, then send a photo of the transfer notification.")
       : (ar ? "أهلًا من ماسكاتي، دي تفاصيل طلبك:" : "Hello from Maskati, here are your order details:");
+    const c = contact || {};
+    const account = owes ? [c.instapay_number ? `${ar ? "رقم إنستا باي" : "InstaPay number"}: ${c.instapay_number}` : "", c.instapay_name ? `${ar ? "باسم" : "Name"}: ${c.instapay_name}` : ""].filter(Boolean).join("\n") : "";
     const link = owes && instapay ? `\n\n${ar ? "لينك الدفع" : "Payment link"}: ${instapay}` : "";
-    return `${head}\n\n${lines}${link}`;
+    return `${head}\n\n${lines}${account ? `\n\n${account}` : ""}${link}`;
   }
 
   async function showOrder(id, onChange) {
@@ -246,7 +248,7 @@
       <div class="actions" style="justify-content:flex-start">${pill(o.status)}
         ${o.payment_method !== "cod" ? `<span class="pill ${o.payment_status === "paid" ? "delivered" : "confirmed"}">${o.payment_status}</span>`
           : Number(o.deposit) ? `<span class="pill ${o.payment_status === "paid" ? "delivered" : "confirmed"}">deposit ${o.payment_status === "paid" ? "paid" : "unpaid"}</span>` : ""}
-        <a class="btn btn-secondary btn-sm" href="https://wa.me/${esc(intl)}?text=${encodeURIComponent(orderWaText(o, contact?.value?.instapay))}" target="_blank" rel="noopener">WhatsApp</a>
+        <a class="btn btn-secondary btn-sm" href="https://wa.me/${esc(intl)}?text=${encodeURIComponent(orderWaText(o, contact?.value?.instapay, contact?.value))}" target="_blank" rel="noopener">WhatsApp</a>
         <a class="btn btn-secondary btn-sm" href="tel:${esc(o.phone)}">Call</a>
         ${["cancelled", "returned"].includes(o.status) ? "" : `<button class="btn btn-primary btn-sm" id="o-edit">Edit order</button>`}</div>
       <dl class="kv">
@@ -944,6 +946,7 @@ Press OK only to send it now with Bosta collecting the FULL ${money(o.total)}.`)
         panel("Contact", "WhatsApp is the ordering and support channel. Use the number with country code, e.g. 201012345678.", `<form class="panel-body form" id="contact-form"><div class="row two">
           ${f("whatsapp", "WhatsApp number", contact.whatsapp, "2010...")}${f("phone", "Phone", contact.phone)}
           ${f("instapay", "InstaPay payment link (sent to the customer on WhatsApp after an InstaPay order)", contact.instapay, "name@instapay")}${f("email", "Email", contact.email)}
+          ${f("instapay_number", "InstaPay number (in the customer's WhatsApp message)", contact.instapay_number, "01...")}${f("instapay_name", "InstaPay account name (in the customer's WhatsApp message)", contact.instapay_name)}
           </div><div class="actions"><button class="btn btn-primary">Save</button></div></form>`) +
         panel("Social links", "Shown in this order in the community band and the footer. Leave empty to hide.", `<form class="panel-body form" id="social-form"><div class="row two">
           ${f("instagram", "Instagram URL", social.instagram, "https://instagram.com/...")}${f("tiktok", "TikTok URL", social.tiktok, "https://tiktok.com/@...")}
