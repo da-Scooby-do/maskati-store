@@ -175,10 +175,11 @@ function useShopState() {
     if (!gov) return null;
     const dz = data.deliveryZones.find((d) => d.id === gov.delivery_zone_id);
     // the same rules as the server (public._delivery_fee and public._items_fee):
-    // Bosta's price for the governorate + the owner's margin, rounded up, when the owner chose Bosta's prices; else the zone price
+    // the owner's own price; else Bosta's price + the owner's margin, rounded up, when the owner chose Bosta's prices; else the zone price
     const pricing = data.settings.delivery_pricing || {};
     const round = Math.max(1, Number(pricing.round_to) || 5);
-    const base = pricing.source === "bosta" && gov.bosta_fee != null
+    const base = gov.custom_fee != null ? Number(gov.custom_fee) // the owner's own price for this governorate wins
+      : pricing.source === "bosta" && gov.bosta_fee != null
       ? Math.ceil((Number(gov.bosta_fee) + Math.max(0, Number(pricing.margin) || 0)) / round) * round
       : dz ? Number(dz.fee) : Number(data.settings.flat_shipping_fee || 0);
     // many pieces cost more: the range the order falls in adds its extra; above the last range, the last range's extra

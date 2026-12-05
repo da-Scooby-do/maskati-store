@@ -145,6 +145,8 @@
 
   // ---------- delivery price: the same rules as public._delivery_fee and public._items_fee in the database ----------
   function govFee(g, zones, pricing, flat) {
+    // 1. the owner's own price for this governorate, 2. Bosta's price + margin, 3. the zone price
+    if (g?.custom_fee != null) return Number(g.custom_fee);
     if (pricing?.source === "bosta" && g?.bosta_fee != null) {
       const r = Math.max(1, Number(pricing.round_to) || 5);
       return Math.ceil((Number(g.bosta_fee) + Math.max(0, Number(pricing.margin) || 0)) / r) * r;
@@ -982,13 +984,17 @@ Press OK only to send it now with Bosta collecting the FULL ${money(o.total)}.`)
         panel("Rates", "", `<form class="panel-body form" id="rates-form"><div class="row two">
           <label class="field"><span>Flat rate for governorates without a zone (EGP)</span><input class="input" type="number" min="0" name="flat" value="${Number(flat || 0)}"></label></div>
           <div class="actions"><button class="btn btn-primary">Save</button></div></form>`) +
-        panel("Delivery prices from Bosta", "Bosta's price for one normal parcel to each governorate, from your pickup city, VAT included. It refreshes by itself every night. Turn on Use Bosta's prices and customers pay Bosta's price plus your margin, rounded up. A governorate without a Bosta price keeps its zone price.", `<form class="panel-body form" id="bp-form">
+        panel("Delivery price per governorate", "Type your own price in My price to control a governorate by hand: it always wins. Leave it empty for the automatic price: Bosta's price plus your margin when Use Bosta's prices is on, else the zone price. Bosta's price is for one normal parcel from your pickup city, VAT included, and refreshes every night.", `<form class="panel-body form" id="bp-form">
           ${toggle(`name="on"`, pricing.source === "bosta", " Use Bosta's prices at checkout")}
           <div class="row three"><label class="field"><span>Add on top of Bosta's price (EGP)</span><input class="input" type="number" min="0" step="1" name="margin" value="${Number(pricing.margin || 0)}"></label>
             <label class="field"><span>Round up to</span><select class="input" name="round_to">${[1, 5, 10].map((r) => `<option value="${r}" ${Number(pricing.round_to || 5) === r ? "selected" : ""}>${r === 1 ? "Exact (1 EGP)" : r + " EGP"}</option>`).join("")}</select></label>
             <label class="field"><span>Pickup city (where Bosta collects from)</span><select class="input" name="pickup_city">${(cityNames.length ? cityNames : ["Cairo", "Giza"]).map((c) => `<option ${(cfg.pickup_city || "Cairo") === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label></div>
           <div class="actions" style="justify-content:space-between"><button type="button" class="btn btn-secondary" id="bp-fetch" ${key.set ? "" : "disabled"}>Get prices from Bosta now</button><button class="btn btn-primary">Save</button></div></form>
-          <div class="table-wrap"><table><thead><tr><th>Governorate</th><th class="num">Bosta price</th><th>Updated</th><th class="num">Zone price</th><th class="num">Customer pays</th></tr></thead><tbody id="bp-rows"></tbody></table></div>`) +
+          <div class="table-wrap"><table><thead><tr><th>Governorate</th><th class="num">Bosta price</th><th>Updated</th><th class="num">Zone price</th><th class="num">Automatic</th><th>My price (EGP)</th><th class="num">Customer pays</th></tr></thead><tbody id="bp-rows"></tbody></table></div>
+          <div class="panel-body actions" style="justify-content:space-between"><span class="actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="mp-copy">Copy automatic prices into My price</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="mp-clear">Clear all My prices</button></span>
+            <button type="button" class="btn btn-primary btn-sm" id="mp-save">Save my prices</button></div>`) +
         panel("Delivery fee by number of pieces", "Each range of pieces pays the delivery price plus its extra. Example: 1 to 3 pieces pay the normal price (extra 0), 4 to 6 pieces pay 25 EGP more. Orders above the last range pay the last range's extra. A routine counts as the products inside it. Remove every range to turn this off.", `<form class="panel-body form" id="tier-form">
           <div class="form" id="tier-rows"></div>
           <button type="button" class="btn btn-secondary btn-sm" id="tier-add" style="justify-self:start">Add range</button>
@@ -1040,13 +1046,32 @@ Press OK only to send it now with Bosta collecting the FULL ${money(o.total)}.`)
       const bpRows = () => {
         const f = $("#bp-form");
         const p = { source: f.on.checked ? "bosta" : "zones", margin: Number(f.margin.value) || 0, round_to: Number(f.round_to.value) || 5 };
+        // keep what is typed in My price while the table redraws
+        const typed = Object.fromEntries($$("[data-mp]").map((i) => [i.dataset.mp, i.value]));
         $("#bp-rows").innerHTML = govs.filter((g) => g.is_active).map((g) => {
-          const zone = govFee(g, dz, { source: "zones" }, flat);
+          const zone = govFee({ ...g, custom_fee: null }, dz, { source: "zones" }, flat);
+          const auto = govFee({ ...g, custom_fee: null }, dz, p, flat);
+          const mine = g.id in typed ? typed[g.id] : (g.custom_fee != null ? Number(g.custom_fee) : "");
+          const pays = mine !== "" && !isNaN(Number(mine)) ? Number(mine) : auto;
           return `<tr><td>${esc(g.name_en)}</td><td class="num">${g.bosta_fee != null ? money(g.bosta_fee) : `<span class="muted">—</span>`}</td>
-            <td class="muted">${g.bosta_fee_at ? date(g.bosta_fee_at) : ""}</td><td class="num">${money(zone)}</td><td class="num"><strong>${money(govFee(g, dz, p, flat))}</strong></td></tr>`;
+            <td class="muted">${g.bosta_fee_at ? date(g.bosta_fee_at) : ""}</td><td class="num">${money(zone)}</td><td class="num">${money(auto)}</td>
+            <td><input class="input" style="max-width:110px" type="number" min="0" step="1" data-mp="${g.id}" data-auto="${auto}" value="${mine}" placeholder="auto" aria-label="My price for ${esc(g.name_en)}"></td>
+            <td class="num"><strong>${money(pays)}</strong>${mine !== "" ? ` <span class="pill confirmed">mine</span>` : ""}</td></tr>`;
         }).join("");
+        $$("[data-mp]").forEach((i) => i.onchange = bpRows);
       };
       bpRows(); $("#bp-form").oninput = bpRows; $("#bp-form").onchange = bpRows;
+      $("#mp-copy").onclick = () => { $$("[data-mp]").forEach((i) => { if (i.value === "") i.value = i.dataset.auto; }); bpRows(); toast("Copied. Change any price, then press Save my prices."); };
+      $("#mp-clear").onclick = () => { $$("[data-mp]").forEach((i) => (i.value = "")); bpRows(); toast("Cleared. Press Save my prices to go back to automatic prices."); };
+      $("#mp-save").onclick = async (e) => {
+        const rows = $$("[data-mp]").map((i) => ({ id: Number(i.dataset.mp), v: i.value.trim() }));
+        if (rows.some((r) => r.v !== "" && !(Number(r.v) >= 0))) { toast("Prices must be 0 or more. Leave a box empty for the automatic price."); return; }
+        e.target.disabled = true;
+        const changed = rows.filter((r) => { const g = govs.find((x) => x.id === r.id); const now = g.custom_fee != null ? Number(g.custom_fee) : null; const next = r.v === "" ? null : Number(r.v); return now !== next; });
+        const res = await Promise.all(changed.map((r) => db.from("shipping_zones").update({ custom_fee: r.v === "" ? null : Number(r.v) }).eq("id", r.id)));
+        e.target.disabled = false;
+        if (!fail(res.find((x) => x.error)?.error)) { toast(changed.length ? `Saved ${changed.length} prices. Checkout uses them now.` : "Nothing changed."); PAGES.delivery(); }
+      };
       $("#bp-form").onsubmit = async (e) => { e.preventDefault(); const f = e.target;
         const p = { source: f.on.checked ? "bosta" : "zones", margin: Math.max(0, Number(f.margin.value) || 0), round_to: Number(f.round_to.value) || 5 };
         if (p.source === "bosta" && !govs.some((g) => g.bosta_fee != null)) { toast("Press Get prices from Bosta now first."); return; }
